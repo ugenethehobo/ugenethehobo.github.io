@@ -1,0 +1,12 @@
+{
+  "name": "contrail-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Contrail relay: merges free live aircraft sources for the Contrail web and iOS apps.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "dev": "vercel dev",
+    "test": "node --test"
+  }
+}

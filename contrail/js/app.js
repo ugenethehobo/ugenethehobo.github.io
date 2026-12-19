@@ -1,0 +1,724 @@
+// Contrail web app: live aircraft on a MapLibre map.
+import { CONFIG } from './config.js';
+import { BASEMAPS, basemapById, styleFor, isLight, weatherTiles } from './basemaps.js';
+import { addAircraftImages, shapeFor } from './icons.js';
+import { ALT_STOPS, fmt, airlineFor, isAirliner, isHeli, isEmergency, EMERGENCY_TEXT, distanceNm, predict, esc } from './format.js';
+import { SOURCES, fetchAll, findAircraft, MAX_DIST_NM } from '../relay/lib/sources.js';
+import { fromReadsb, mergeAircraft } from '../relay/lib/normalize.js';
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get: (k, d) => { try { const v = localStorage.getItem(`contrail.${k}`); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem(`contrail.${k}`, JSON.stringify(v)); } catch { /* private mode */ } },
+};
+
+// ---------- State ----------
+const params = new URLSearchParams(location.search);
+const hash = new URLSearchParams(location.hash.slice(1));
+if (params.get('relay')) store.set('relay', params.get('relay'));
+
+const state = {
+  aircraft: new Map(), // hex -> record with trail
+  selected: hash.get('hex') || null,
+  follow: false,
+  filter: store.get('filter', 'all'),
+  basemap: store.get('basemap', 'dark'),
+  weather: store.get('weather', false),
+  allTrails: store.get('allTrails', false),
+  labels: store.get('labels', false),
+  sources: new Set(store.get('sources', SOURCES.filter((s) => s.defaultOn).map((s) => s.id))),
+  relay: (store.get('relay', '') || CONFIG.relayUrl || '').replace(/\/+$/, ''),
+  receiver: store.get('receiver', ''),
+  status: {},
+  lastPoll: 0,
+  routes: new Map(),
+  photos: new Map(),
+};
+
+const FILTERS = [
+  ['all', 'All aircraft', () => true],
+  ['airliners', 'Airliners', (a) => isAirliner(a)],
+  ['private', 'Private & GA', (a) => !isAirliner(a) && !a.military && !isHeli(a) && a.kind !== 'flarm'],
+  ['military', 'Military', (a) => a.military],
+  ['heli', 'Helicopters', (a) => isHeli(a)],
+  ['gliders', 'Gliders', (a) => a.kind === 'flarm' || a.category === 'B1'],
+  ['emergency', 'Emergencies', (a) => isEmergency(a)],
+];
+const filterFn = () => (FILTERS.find((f) => f[0] === state.filter) || FILTERS[0])[2];
+
+// ---------- Map ----------
+const startView = {
+  lat: parseFloat(hash.get('lat')) || store.get('view', CONFIG.defaultView).lat,
+  lon: parseFloat(hash.get('lon')) || store.get('view', CONFIG.defaultView).lon,
+  zoom: parseFloat(hash.get('z')) || store.get('view', CONFIG.defaultView).zoom,
+};
+
+const map = new maplibregl.Map({
+  container: 'map',
+  style: styleFor(state.basemap),
+  center: [startView.lon, startView.lat],
+  zoom: startView.zoom,
+  attributionControl: false,
+  dragRotate: false,
+  pitchWithRotate: false,
+  maxPitch: 0,
+});
+map.touchZoomRotate.disableRotation();
+map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left');
+
+const altRamp = ['interpolate', ['linear'], ['get', 'alt'], ...ALT_STOPS.flat()];
+const colorExpr = ['case', ['get', 'emg'], '#FF5D5D', ['get', 'sel'], '#7FE3FF', altRamp];
+
+let weatherUrl = null;
+
+async function setupLayers() {
+  addAircraftImages(map);
+  const light = isLight(state.basemap);
+  if (state.weather) await addWeather();
+  map.addSource('trails', { type: 'geojson', data: empty() });
+  map.addSource('ac', { type: 'geojson', data: empty() });
+  map.addLayer({ id: 'trail-glow', type: 'line', source: 'trails', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': altRamp, 'line-width': ['case', ['get', 'sel'], 10, 5], 'line-blur': 6, 'line-opacity': ['case', ['get', 'sel'], 0.55, 0.18] } });
+  map.addLayer({ id: 'trail-line', type: 'line', source: 'trails', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': altRamp, 'line-width': ['case', ['get', 'sel'], 3, 1.4], 'line-opacity': ['case', ['get', 'sel'], 1, 0.5] } });
+  map.addLayer({ id: 'ac-glow', type: 'circle', source: 'ac',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 3, ['case', ['get', 'sel'], 14, 5], 8, ['case', ['get', 'sel'], 24, 11], 12, ['case', ['get', 'sel'], 34, 16]],
+      'circle-color': colorExpr, 'circle-blur': 1, 'circle-opacity': light ? 0.35 : 0.5,
+    } });
+  map.addLayer({ id: 'ac-icon', type: 'symbol', source: 'ac',
+    layout: {
+      'icon-image': ['get', 'icon'],
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 3, ['case', ['get', 'sel'], 0.62, 0.4], 7, ['case', ['get', 'sel'], 0.85, 0.6], 11, ['case', ['get', 'sel'], 1.1, 0.85]],
+      'icon-rotate': ['get', 'track'], 'icon-rotation-alignment': 'map',
+      'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'z'],
+    },
+    paint: { 'icon-color': colorExpr, 'icon-halo-color': light ? 'rgba(6,11,23,.95)' : 'rgba(6,11,23,.7)', 'icon-halo-width': light ? 1.6 : 1 } });
+  map.addLayer({ id: 'ac-hit', type: 'circle', source: 'ac', paint: { 'circle-radius': 16, 'circle-opacity': 0 } });
+  render(true);
+}
+
+async function addWeather() {
+  try {
+    weatherUrl = weatherUrl || (await weatherTiles());
+    if (!weatherUrl || map.getSource('wx')) return;
+    map.addSource('wx', { type: 'raster', tiles: [weatherUrl], tileSize: 256, maxzoom: 7, attribution: '<a href="https://www.rainviewer.com">RainViewer</a>' });
+    map.addLayer({ id: 'wx', type: 'raster', source: 'wx', paint: { 'raster-opacity': 0.65 } }, map.getLayer('trail-glow') ? 'trail-glow' : undefined);
+  } catch {
+    toast('Weather radar could not load.');
+  }
+}
+
+function removeWeather() {
+  if (map.getLayer('wx')) map.removeLayer('wx');
+  if (map.getSource('wx')) map.removeSource('wx');
+}
+
+map.on('style.load', setupLayers);
+
+map.on('click', 'ac-hit', (e) => {
+  const f = e.features && e.features[0];
+  if (f) select(f.properties.hex);
+});
+map.on('click', (e) => {
+  const hits = map.getLayer('ac-hit') ? map.queryRenderedFeatures(e.point, { layers: ['ac-hit'] }) : [];
+  if (!hits.length && state.selected) select(null);
+});
+map.on('mouseenter', 'ac-hit', () => (map.getCanvas().style.cursor = 'pointer'));
+map.on('mouseleave', 'ac-hit', () => (map.getCanvas().style.cursor = ''));
+map.on('dragstart', () => { if (state.follow) setFollow(false); });
+map.on('moveend', () => {
+  const c = map.getCenter();
+  store.set('view', { lat: +c.lat.toFixed(4), lon: +c.lng.toFixed(4), zoom: +map.getZoom().toFixed(2) });
+  writeHash();
+  schedulePoll(250);
+});
+
+function empty() {
+  return { type: 'FeatureCollection', features: [] };
+}
+
+// ---------- Data ----------
+let pollTimer = null;
+let polling = false;
+let warnedFar = false;
+
+function schedulePoll(ms) {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, ms);
+}
+
+async function poll() {
+  if (polling) return schedulePoll(500);
+  if (document.hidden) return schedulePoll(CONFIG.pollMs);
+  polling = true;
+  try {
+    const c = map.getCenter();
+    const b = map.getBounds();
+    let dist = Math.ceil(distanceNm(c.lat, c.lng, b.getNorth(), b.getEast()) * 1.1);
+    if (dist > MAX_DIST_NM && !warnedFar) {
+      warnedFar = true;
+      toast(`Zoomed far out: showing aircraft within ${MAX_DIST_NM} nm of the map centre.`);
+    }
+    dist = Math.min(MAX_DIST_NM, Math.max(5, dist));
+    const lat = +c.lat.toFixed(3);
+    const lon = +c.lng.toFixed(3);
+    const ids = [...state.sources].filter((id) => SOURCES.some((s) => s.id === id));
+    const jobs = [];
+    if (ids.length) jobs.push(state.relay ? fromRelay(lat, lon, dist, ids) : fetchAll({ lat, lon, dist, ids, only: ['readsb'] }).then((r) => markDirect(r, ids)));
+    if (state.receiver && state.sources.has('receiver')) jobs.push(fromReceiver());
+    const results = await Promise.all(jobs);
+    const status = {};
+    for (const r of results) Object.assign(status, r.sources);
+    state.status = status;
+    ingest(mergeAircraft(results.map((r) => r.aircraft)));
+    state.lastPoll = Date.now();
+    renderStatus();
+  } catch (e) {
+    console.warn('poll failed', e);
+    state.status = { relay: { name: 'Relay', ok: false, error: String(e.message || e) } };
+    renderStatus();
+  } finally {
+    polling = false;
+    schedulePoll(CONFIG.pollMs);
+  }
+}
+
+async function fromRelay(lat, lon, dist, ids) {
+  const r = await fetch(`${state.relay}/api/aircraft?lat=${lat}&lon=${lon}&dist=${dist}&sources=${ids.join(',')}`);
+  if (!r.ok) throw new Error(`Relay HTTP ${r.status}`);
+  return r.json();
+}
+
+// In direct mode the browser can only reach sources that allow cross-site requests.
+function markDirect(r, ids) {
+  for (const id of ids) {
+    const s = SOURCES.find((x) => x.id === id);
+    if (s && s.kind !== 'readsb') r.sources[id] = { name: s.name, ok: false, count: 0, error: 'Needs the relay' };
+  }
+  return r;
+}
+
+async function fromReceiver() {
+  const base = state.receiver.replace(/\/+$/, '');
+  const t0 = Date.now();
+  try {
+    const r = await fetch(`${base}/data/aircraft.json`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json();
+    const now = (Number(j.now) || Date.now() / 1000) * 1000;
+    const list = (j.aircraft || j.ac || []).map((a) => fromReadsb(a, now, 'receiver')).filter(Boolean);
+    return { aircraft: list, sources: { receiver: { name: 'Your receiver', ok: true, count: list.length, ms: Date.now() - t0 } } };
+  } catch (e) {
+    const mixed = location.protocol === 'https:' && base.startsWith('http:');
+    return { aircraft: [], sources: { receiver: { name: 'Your receiver', ok: false, count: 0, error: mixed ? 'Browser blocks http:// from this https page' : String(e.message || e) } } };
+  }
+}
+
+function ingest(list) {
+  const now = Date.now();
+  for (const a of list) {
+    const prev = state.aircraft.get(a.hex);
+    if (!prev) {
+      state.aircraft.set(a.hex, { ...a, trail: [[a.lon, a.lat, a.alt ?? 0]] });
+      continue;
+    }
+    if (a.ts < prev.ts) continue;
+    const trail = prev.trail;
+    const last = trail[trail.length - 1];
+    if (Math.abs(last[0] - a.lon) + Math.abs(last[1] - a.lat) > 0.002) {
+      trail.push([a.lon, a.lat, a.alt ?? last[2]]);
+      if (trail.length > 400) trail.splice(0, trail.length - 400);
+    }
+    state.aircraft.set(a.hex, { ...prev, ...a, trail });
+  }
+  for (const [hex, a] of state.aircraft) {
+    const limit = hex === state.selected ? 5 * 60000 : CONFIG.staleMs;
+    if (now - a.ts > limit) state.aircraft.delete(hex);
+  }
+  if (state.selected) updateCard();
+  render(true);
+}
+
+// ---------- Rendering ----------
+let lastRender = 0;
+const tagMarkers = new Map();
+
+function render(force = false) {
+  const now = Date.now();
+  if (!force && now - lastRender < 140) return;
+  lastRender = now;
+  const src = map.getSource('ac');
+  if (!src) return;
+  const keep = filterFn();
+  const feats = [];
+  const trails = [];
+  const tags = [];
+  const zoom = map.getZoom();
+  const bounds = map.getBounds();
+  let shown = 0;
+  for (const a of state.aircraft.values()) {
+    const sel = a.hex === state.selected;
+    const emg = isEmergency(a);
+    if (!sel && !keep(a)) continue;
+    const [lon, lat] = predict(a, now);
+    a._pos = [lon, lat];
+    shown++;
+    feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] },
+      properties: { hex: a.hex, icon: shapeFor(a), track: a.track ?? 0, alt: a.ground ? 0 : a.alt ?? 0, sel, emg, z: sel ? 3 : emg ? 2 : (a.alt ?? 0) / 100000 } });
+    if ((sel || state.allTrails) && a.trail.length) {
+      const pts = [...a.trail, [lon, lat, a.alt ?? 0]];
+      for (let i = 1; i < pts.length; i++) {
+        trails.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: [pts[i - 1].slice(0, 2), pts[i].slice(0, 2)] }, properties: { alt: pts[i][2], sel } });
+      }
+    }
+    if (sel || emg || (state.labels && zoom >= 7 && bounds.contains([lon, lat]))) tags.push({ a, sel, emg, lon, lat });
+  }
+  src.setData({ type: 'FeatureCollection', features: feats });
+  map.getSource('trails').setData({ type: 'FeatureCollection', features: trails });
+  renderTags(tags.slice(0, 150));
+  state.shown = shown;
+  if (state.follow && state.selected) {
+    const a = state.aircraft.get(state.selected);
+    if (a && a._pos) map.easeTo({ center: a._pos, duration: 160, easing: (t) => t });
+  }
+}
+
+function renderTags(tags) {
+  const seen = new Set();
+  for (const { a, sel, emg, lon, lat } of tags) {
+    seen.add(a.hex);
+    let m = tagMarkers.get(a.hex);
+    const cls = `tag mono ${sel ? 'sel' : emg ? 'emg' : 'sel'}`;
+    const text = emg && !sel ? (a.squawk || 'SOS') : a.flight || a.reg || fmt.hex(a);
+    if (!m) {
+      const box = document.createElement('div');
+      box.appendChild(document.createElement('span'));
+      m = new maplibregl.Marker({ element: box, anchor: 'left' }).setLngLat([lon, lat]).addTo(map);
+      tagMarkers.set(a.hex, m);
+    }
+    const el = m.getElement().firstChild;
+    if (el.className !== cls) el.className = cls;
+    if (el.textContent !== text) el.textContent = text;
+    el.style.opacity = !sel && !emg ? '0.8' : '1';
+    m.setLngLat([lon, lat]);
+  }
+  for (const [hex, m] of tagMarkers) if (!seen.has(hex)) { m.remove(); tagMarkers.delete(hex); }
+}
+
+function frame() {
+  render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+function renderStatus() {
+  const vals = Object.values(state.status);
+  const ok = vals.filter((s) => s.ok).length;
+  const dot = $('status-dot');
+  dot.className = `dot ${ok === 0 ? 'bad' : ok < vals.length ? 'warn' : 'ok'}`;
+  $('status-text').innerHTML = `${fmt.count(state.shown ?? state.aircraft.size)} aircraft<span class="long"> · ${ok} source${ok === 1 ? '' : 's'}</span>`;
+  if (!$('sources-panel').hidden) renderSources();
+}
+
+// ---------- Selection & flight card ----------
+function select(hex, fly = false) {
+  state.selected = hex;
+  if (!hex) setFollow(false);
+  writeHash();
+  const card = $('card');
+  if (!hex) {
+    card.hidden = true;
+    render(true);
+    return;
+  }
+  const a = state.aircraft.get(hex);
+  if (!a) return;
+  buildCard(a);
+  card.hidden = false;
+  if (fly) map.flyTo({ center: [a.lon, a.lat], zoom: Math.max(map.getZoom(), 8), duration: 900 });
+  render(true);
+  loadRoute(a);
+  loadPhoto(a);
+}
+
+function buildCard(a) {
+  const airline = airlineFor(a.flight);
+  const sub = [airline || a.owner, a.desc || a.type, a.reg].filter(Boolean).map(esc).join(' · ') || 'Unknown aircraft';
+  $('card').innerHTML = `
+    <div class="c-head">
+      <div><h2 id="c-flight">${esc(a.flight || a.reg || fmt.hex(a))}</h2><p>${sub}</p></div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <span id="c-badge"></span>
+        <button class="ib" id="c-close" aria-label="Close flight details"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+    </div>
+    <div class="photo" id="c-photo">Loading photo…</div>
+    <div class="route" id="c-route"></div>
+    <div class="stats">
+      <div class="stat"><span>Altitude</span><b id="c-alt"></b></div>
+      <div class="stat"><span>Speed</span><b id="c-gs"></b></div>
+      <div class="stat"><span>Climb</span><b id="c-vr"></b></div>
+      <div class="stat"><span>Heading</span><b id="c-trk"></b></div>
+      <div class="stat"><span>Squawk</span><b id="c-sq"></b></div>
+      <div class="stat"><span>Hex</span><b id="c-hex"></b></div>
+    </div>
+    <div class="src-line" id="c-src"></div>
+    <div class="actions">
+      <button class="btn primary" id="c-follow" aria-pressed="false">Follow</button>
+      <button class="btn" id="c-share">Share</button>
+    </div>`;
+  $('c-close').onclick = () => select(null);
+  $('c-follow').onclick = () => setFollow(!state.follow);
+  $('c-share').onclick = () => share(a);
+  updateCard();
+  renderRoute(a);
+}
+
+function updateCard() {
+  const a = state.aircraft.get(state.selected);
+  if (!a || !$('c-alt')) return;
+  const emg = isEmergency(a);
+  $('card').classList.toggle('emergency', emg);
+  $('c-badge').innerHTML = emg
+    ? `<span class="badge emg">${esc(EMERGENCY_TEXT[a.emergency] || `${a.squawk} · Emergency`)}</span>`
+    : a.military ? '<span class="badge mil">MILITARY</span>' : '<span class="badge live">LIVE</span>';
+  const altEl = $('c-alt');
+  altEl.textContent = fmt.alt(a);
+  const color = a.ground ? '#B4C2D9' : rampColor(a.alt);
+  altEl.style.color = color;
+  altEl.style.textShadow = `0 0 10px ${color}99`;
+  $('c-gs').textContent = fmt.gs(a);
+  $('c-vr').textContent = fmt.vrate(a);
+  $('c-trk').textContent = fmt.track(a);
+  $('c-sq').textContent = fmt.squawk(a);
+  $('c-hex').textContent = fmt.hex(a);
+  const names = (a.src || []).map((id) => (SOURCES.find((s) => s.id === id) || { name: id === 'receiver' ? 'your receiver' : id }).name);
+  $('c-src').innerHTML = `From <b>${esc(names[0] || 'unknown')}</b> · ${fmt.kind(a.kind)} · ${fmt.age(Date.now() - a.ts)}${names.length > 1 ? ` · seen by ${names.length} sources` : ''}`;
+  renderRoute(a);
+}
+
+function rampColor(alt) {
+  let c = ALT_STOPS[0][1];
+  for (const [v, col] of ALT_STOPS) if ((alt ?? 0) >= v) c = col;
+  return c;
+}
+
+async function loadRoute(a) {
+  if (!a.flight || state.routes.has(a.flight)) return;
+  state.routes.set(a.flight, null);
+  try {
+    let j;
+    if (state.relay) {
+      const r = await fetch(`${state.relay}/api/route?callsign=${encodeURIComponent(a.flight)}&lat=${a.lat}&lon=${a.lon}`);
+      j = await r.json();
+    } else {
+      const r = await fetch('https://api.adsb.lol/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planes: [{ callsign: a.flight, lat: a.lat, lng: a.lon }] }) });
+      const [hit] = await r.json();
+      j = hit && hit._airports && hit._airports.length >= 2
+        ? { route: hit._airport_codes_iata, airports: hit._airports.map((p) => ({ iata: p.iata, icao: p.icao, name: p.name, city: p.location, lat: p.lat, lon: p.lon })) }
+        : { route: null };
+    }
+    state.routes.set(a.flight, j && j.route ? j : null);
+  } catch {
+    state.routes.set(a.flight, null);
+  }
+  const cur = state.aircraft.get(state.selected);
+  if (cur && cur.flight === a.flight) renderRoute(cur);
+}
+
+function renderRoute(a) {
+  const el = $('c-route');
+  if (!el) return;
+  const r = a.flight && state.routes.get(a.flight);
+  if (!r || !r.airports) {
+    el.innerHTML = a.flight && !state.routes.has(a.flight) ? '' : '<div class="fine" style="margin:0">Route not known for this flight.</div>';
+    return;
+  }
+  const o = r.airports[0];
+  const d = r.airports[r.airports.length - 1];
+  let pct = 0;
+  let left = '';
+  if (o.lat != null && d.lat != null) {
+    const done = distanceNm(o.lat, o.lon, a.lat, a.lon);
+    const togo = distanceNm(a.lat, a.lon, d.lat, d.lon);
+    pct = Math.max(2, Math.min(100, (done / (done + togo)) * 100));
+    if (a.gs > 80 && !a.ground) {
+      const mins = Math.round((togo / a.gs) * 60);
+      left = mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} m left` : `${mins} min left`;
+    } else left = `${fmt.count(Math.round(togo))} nm to go`;
+  }
+  el.innerHTML = `
+    <div class="ends">
+      <div><b>${esc(o.iata || o.icao)}</b><small>${esc(o.city || o.name || '')}</small></div>
+      <span class="mono">${esc(left)}</span>
+      <div><b>${esc(d.iata || d.icao)}</b><small>${esc(d.city || d.name || '')}</small></div>
+    </div>
+    <div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div>`;
+}
+
+async function loadPhoto(a) {
+  const el = $('c-photo');
+  const show = (p) => {
+    const box = $('c-photo');
+    if (!box || state.selected !== a.hex) return;
+    box.innerHTML = p && p.src
+      ? `<img src="${esc(p.src)}" alt="Photo of ${esc(a.reg || a.flight || 'this aircraft')}"><a class="credit" href="${esc(p.link)}" target="_blank" rel="noopener">© ${esc(p.photographer || 'Planespotters.net')}</a>`
+      : 'No photo yet';
+  };
+  if (!/^[0-9a-f]{6}$/.test(a.hex)) return show(null);
+  if (state.photos.has(a.hex)) return show(state.photos.get(a.hex));
+  if (el) el.textContent = 'Loading photo…';
+  try {
+    let p = null;
+    if (state.relay) {
+      p = (await (await fetch(`${state.relay}/api/photo?hex=${a.hex}`)).json()).photo;
+    } else {
+      const j = await (await fetch(`https://api.planespotters.net/pub/photos/hex/${a.hex}`)).json();
+      const x = (j.photos || [])[0];
+      p = x ? { src: (x.thumbnail_large || x.thumbnail || {}).src, link: x.link, photographer: x.photographer } : null;
+    }
+    state.photos.set(a.hex, p);
+    show(p);
+  } catch {
+    show(null);
+  }
+}
+
+function setFollow(on) {
+  state.follow = on;
+  const b = $('c-follow');
+  if (b) {
+    b.setAttribute('aria-pressed', String(on));
+    b.textContent = on ? 'Following' : 'Follow';
+  }
+}
+
+async function share(a) {
+  writeHash();
+  const url = location.href;
+  const title = `${a.flight || a.reg || fmt.hex(a)} on Contrail`;
+  try {
+    if (navigator.share) await navigator.share({ title, url });
+    else {
+      await navigator.clipboard.writeText(url);
+      toast('Link copied.');
+    }
+  } catch { /* cancelled */ }
+}
+
+function writeHash() {
+  const c = map.getCenter();
+  const h = new URLSearchParams({ lat: c.lat.toFixed(4), lon: c.lng.toFixed(4), z: map.getZoom().toFixed(2) });
+  if (state.selected) h.set('hex', state.selected);
+  history.replaceState(null, '', `#${h}`);
+}
+
+// ---------- Search ----------
+const q = $('q');
+const results = $('results');
+let resultItems = [];
+
+function localMatches(text) {
+  const s = text.trim().toUpperCase();
+  if (s.length < 2) return [];
+  const out = [];
+  for (const a of state.aircraft.values()) {
+    if ((a.flight || '').toUpperCase().startsWith(s) || (a.reg || '').toUpperCase().replace('-', '').startsWith(s.replace('-', '')) || a.hex.toUpperCase().startsWith(s)) out.push(a);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+function showResults(list, note) {
+  resultItems = list;
+  if (!list.length && !note) { results.hidden = true; return; }
+  results.innerHTML = list.map((a, i) => `<li><button type="button" data-i="${i}"><span class="mono">${esc(a.flight || a.reg || fmt.hex(a))}</span><small>${esc([a.reg, a.type, fmt.alt(a)].filter(Boolean).join(' · '))}</small></button></li>`).join('')
+    + (note ? `<li class="fine" style="padding:8px 10px">${esc(note)}</li>` : '');
+  results.hidden = false;
+}
+
+q.addEventListener('input', () => showResults(localMatches(q.value)));
+results.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-i]');
+  if (b) pick(resultItems[+b.dataset.i]);
+});
+$('search').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const local = localMatches(q.value);
+  if (local.length) return pick(local[0]);
+  if (q.value.trim().length < 2) return;
+  showResults([], 'Searching worldwide…');
+  try {
+    let list;
+    if (state.relay) list = (await (await fetch(`${state.relay}/api/find?q=${encodeURIComponent(q.value.trim())}`)).json()).aircraft || [];
+    else list = await findAircraft(q.value);
+    if (!list.length) return showResults([], 'No live aircraft matches that.');
+    showResults(list);
+  } catch {
+    showResults([], 'Search failed. Try again.');
+  }
+});
+
+function pick(a) {
+  if (!a) return;
+  if (!state.aircraft.has(a.hex)) state.aircraft.set(a.hex, { ...a, trail: [[a.lon, a.lat, a.alt ?? 0]] });
+  results.hidden = true;
+  q.value = '';
+  q.blur();
+  select(a.hex, true);
+}
+
+// ---------- Panels ----------
+const panels = [['btn-filter', 'filter-menu'], ['btn-layers', 'layers-panel'], ['btn-sources', 'sources-panel']];
+
+function openPanel(id) {
+  for (const [btn, panel] of panels) {
+    const open = panel === id && $(panel).hidden;
+    $(panel).hidden = !open;
+    $(btn).setAttribute('aria-expanded', String(open));
+    if (open && panel === 'sources-panel') renderSources();
+  }
+}
+for (const [btn, panel] of panels) $(btn).addEventListener('click', (e) => { e.stopPropagation(); openPanel(panel); });
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.popover') && !e.target.closest('.topbar') && !e.target.closest('.controls')) openPanel(null);
+  if (!e.target.closest('#search')) results.hidden = true;
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (panels.some(([, p]) => !$(p).hidden)) openPanel(null);
+  else if (!results.hidden) results.hidden = true;
+  else if (state.selected) select(null);
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) schedulePoll(0); });
+
+function renderFilters() {
+  $('filters').innerHTML = FILTERS.map(([id, label]) => `<button class="opt" role="radio" aria-checked="${state.filter === id}" data-f="${id}">${label}</button>`).join('');
+  $('btn-filter').classList.toggle('on', state.filter !== 'all');
+}
+$('filters').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-f]');
+  if (!b) return;
+  state.filter = b.dataset.f;
+  store.set('filter', state.filter);
+  renderFilters();
+  render(true);
+  renderStatus();
+});
+
+function renderBasemaps() {
+  $('basemaps').innerHTML = BASEMAPS.map((b) => `<button class="bm" aria-pressed="${state.basemap === b.id}" data-b="${b.id}"><i style="background:${b.swatch}"></i>${esc(b.name)}${b.group !== 'Map' ? `<small>${esc(b.group)}</small>` : ''}</button>`).join('');
+}
+$('basemaps').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-b]');
+  if (!b || b.dataset.b === state.basemap) return;
+  state.basemap = b.dataset.b;
+  store.set('basemap', state.basemap);
+  renderBasemaps();
+  map.setStyle(styleFor(state.basemap), { diff: false });
+  if (basemapById(state.basemap).group !== 'Map') toast('FAA charts cover the US only and are not for navigation.');
+});
+
+function setWeather(on) {
+  state.weather = on;
+  store.set('weather', on);
+  $('ov-weather').checked = on;
+  $('btn-weather').setAttribute('aria-pressed', String(on));
+  if (on) addWeather(); else removeWeather();
+}
+$('ov-weather').addEventListener('change', (e) => setWeather(e.target.checked));
+$('btn-weather').addEventListener('click', () => setWeather(!state.weather));
+$('ov-trails').addEventListener('change', (e) => { state.allTrails = e.target.checked; store.set('allTrails', state.allTrails); render(true); });
+$('ov-labels').addEventListener('change', (e) => { state.labels = e.target.checked; store.set('labels', state.labels); render(true); });
+
+function renderSources() {
+  const rows = [...SOURCES.map((s) => ({ id: s.id, name: s.name, about: s.about })), { id: 'receiver', name: 'Your receiver', about: state.receiver ? state.receiver : 'Add its address below' }];
+  $('sources-list').innerHTML = rows.map((s) => {
+    const on = state.sources.has(s.id);
+    const st = state.status[s.id];
+    const line = !on ? 'Off' : st ? (st.ok ? `${fmt.count(st.count)} aircraft · ${st.ms} ms` : st.error || 'Not reachable') : s.about;
+    const dot = !on ? 'dot' : st ? (st.ok ? 'dot ok' : 'dot bad') : 'dot warn';
+    return `<label class="src-row"><span class="${dot}"></span><span class="meta"><b>${esc(s.name)}</b><span title="${esc(s.about)}">${esc(line)}</span></span><input type="checkbox" data-s="${s.id}" ${on ? 'checked' : ''}><span class="switch" aria-hidden="true"></span></label>`;
+  }).join('');
+  $('relay-note').textContent = state.relay
+    ? 'Connected to your relay: all sources, routes and photos come through it.'
+    : 'No relay set, so the browser calls the community networks directly. OpenSky and gliders need the relay.';
+}
+$('sources-list').addEventListener('change', (e) => {
+  const id = e.target.dataset.s;
+  if (!id) return;
+  if (e.target.checked) state.sources.add(id); else state.sources.delete(id);
+  store.set('sources', [...state.sources]);
+  renderSources();
+  schedulePoll(0);
+});
+$('relay-url').value = state.relay;
+$('relay-url').addEventListener('change', (e) => {
+  state.relay = e.target.value.trim().replace(/\/+$/, '');
+  store.set('relay', state.relay);
+  renderSources();
+  schedulePoll(0);
+});
+$('rx-url').value = state.receiver;
+$('rx-url').addEventListener('change', (e) => {
+  state.receiver = e.target.value.trim();
+  store.set('receiver', state.receiver);
+  if (state.receiver) state.sources.add('receiver');
+  store.set('sources', [...state.sources]);
+  renderSources();
+  schedulePoll(0);
+});
+
+// ---------- Controls ----------
+$('btn-zin').onclick = () => map.zoomIn();
+$('btn-zout').onclick = () => map.zoomOut();
+let meMarker = null;
+$('btn-locate').onclick = () => {
+  if (!navigator.geolocation) return toast('Location is not available in this browser.');
+  navigator.geolocation.getCurrentPosition(
+    (p) => {
+      const ll = [p.coords.longitude, p.coords.latitude];
+      if (!meMarker) {
+        const el = document.createElement('div');
+        el.className = 'me';
+        meMarker = new maplibregl.Marker({ element: el }).setLngLat(ll).addTo(map);
+      } else meMarker.setLngLat(ll);
+      map.flyTo({ center: ll, zoom: Math.max(map.getZoom(), 9) });
+    },
+    () => toast('Location permission was denied.'),
+    { enableHighAccuracy: false, timeout: 8000 },
+  );
+};
+
+let toastTimer = null;
+function toast(text) {
+  const t = $('toast');
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 4200);
+}
+
+// ---------- Start ----------
+$('ov-weather').checked = state.weather;
+$('btn-weather').setAttribute('aria-pressed', String(state.weather));
+$('ov-trails').checked = state.allTrails;
+$('ov-labels').checked = state.labels;
+renderFilters();
+renderBasemaps();
+map.once('load', async () => {
+  await poll();
+  if (state.selected) {
+    if (state.aircraft.has(state.selected)) select(state.selected);
+    else {
+      const [hit] = state.relay
+        ? ((await (await fetch(`${state.relay}/api/find?q=${state.selected}`).catch(() => null))?.json().catch(() => null)) || {}).aircraft || []
+        : await findAircraft(state.selected).catch(() => []);
+      if (hit) pick(hit); else state.selected = null;
+    }
+  }
+});
+
+// For debugging in the browser console.
+window.contrail = { map, state };
