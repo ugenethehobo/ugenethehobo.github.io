@@ -1,0 +1,230 @@
+import Foundation
+import CoreLocation
+import Observation
+
+/// App state: live aircraft from every enabled source, selection, filters and map settings.
+@MainActor
+@Observable
+final class FeedStore {
+    enum Filter: String, CaseIterable, Identifiable {
+        case all, airliners, privateGA, military, helicopters, gliders, emergencies
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .all: return "All aircraft"
+            case .airliners: return "Airliners"
+            case .privateGA: return "Private & GA"
+            case .military: return "Military"
+            case .helicopters: return "Helicopters"
+            case .gliders: return "Gliders"
+            case .emergencies: return "Emergencies"
+            }
+        }
+        func keeps(_ a: Aircraft) -> Bool {
+            switch self {
+            case .all: return true
+            case .airliners: return a.isAirliner
+            case .privateGA: return !a.isAirliner && !a.military && !a.isHelicopter && !a.isGlider
+            case .military: return a.military
+            case .helicopters: return a.isHelicopter
+            case .gliders: return a.isGlider
+            case .emergencies: return a.isEmergency
+            }
+        }
+    }
+
+    // Live data
+    private(set) var aircraft: [String: Aircraft] = [:]
+    private(set) var trails: [String: [TrailPoint]] = [:]
+    private(set) var status: [String: SourceStatus] = [:]
+    private(set) var lastUpdate: Date?
+    /// Bumped on every update so the map knows to redraw.
+    private(set) var revision = 0
+
+    // Selection and settings
+    var selectedHex: String? { didSet { if selectedHex != oldValue { following = false; revision += 1 } } }
+    var following = false
+    var filter: Filter = Filter(rawValue: UserDefaults.standard.string(forKey: "filter") ?? "") ?? .all {
+        didSet { UserDefaults.standard.set(filter.rawValue, forKey: "filter"); revision += 1 }
+    }
+    var basemap: Basemap = Basemap(rawValue: UserDefaults.standard.string(forKey: "basemap") ?? "") ?? .dark {
+        didSet { UserDefaults.standard.set(basemap.rawValue, forKey: "basemap") }
+    }
+    var weather = UserDefaults.standard.bool(forKey: "weather") {
+        didSet { UserDefaults.standard.set(weather, forKey: "weather") }
+    }
+    var allTrails = UserDefaults.standard.bool(forKey: "allTrails") {
+        didSet { UserDefaults.standard.set(allTrails, forKey: "allTrails"); revision += 1 }
+    }
+    var enabled: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "sources") ?? FeedSource.all.filter { $0.kind != .receiver }.map(\.id)) {
+        didSet { UserDefaults.standard.set(Array(enabled), forKey: "sources"); Task { await poll() } }
+    }
+    var receiverURL = UserDefaults.standard.string(forKey: "receiverURL") ?? "" {
+        didSet { UserDefaults.standard.set(receiverURL, forKey: "receiverURL") }
+    }
+    var saved: [String: String] = (UserDefaults.standard.dictionary(forKey: "saved") as? [String: String]) ?? [:] {
+        didSet { UserDefaults.standard.set(saved, forKey: "saved") }
+    }
+
+    // Map viewport, set by the map view
+    var center = CLLocationCoordinate2D(latitude: UserDefaults.standard.object(forKey: "lat") as? Double ?? 40.7,
+                                        longitude: UserDefaults.standard.object(forKey: "lon") as? Double ?? -73.9)
+    var zoom = UserDefaults.standard.object(forKey: "zoom") as? Double ?? 7
+    var radiusNm: Double = 120
+    /// Set to move the map (search result, saved aircraft, locate).
+    var flyTo: CLLocationCoordinate2D?
+
+    // Routes and photos, cached
+    private(set) var routes: [String: Route?] = [:]
+    private(set) var photos: [String: Photo?] = [:]
+
+    private var loop: Task<Void, Never>?
+    private var polling = false
+    private let staleSeconds: Double = 75
+
+    var selected: Aircraft? { selectedHex.flatMap { aircraft[$0] } }
+    var visibleCount: Int { aircraft.values.filter(filter.keeps).count }
+    var okSourceCount: Int { status.values.filter(\.ok).count }
+
+    func start() {
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.poll()
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    func setViewport(center: CLLocationCoordinate2D, zoom: Double, radiusNm: Double) {
+        let moved = Geo.distanceNm(center, self.center) > self.radiusNm * 0.3 || abs(radiusNm - self.radiusNm) > self.radiusNm * 0.4
+        self.center = center
+        self.zoom = zoom
+        self.radiusNm = radiusNm
+        UserDefaults.standard.set(center.latitude, forKey: "lat")
+        UserDefaults.standard.set(center.longitude, forKey: "lon")
+        UserDefaults.standard.set(zoom, forKey: "zoom")
+        if moved { Task { await poll() } }
+    }
+
+    // MARK: Polling
+
+    func poll() async {
+        guard !polling else { return }
+        polling = true
+        defer { polling = false }
+        let dist = Int(min(Double(FeedSource.maxDistanceNm), max(5, radiusNm)).rounded(.up))
+        let lat = center.latitude, lon = center.longitude
+        let sources = FeedSource.all.filter { enabled.contains($0.id) }
+        let receiver = receiverURL
+        let results = await withTaskGroup(of: (String, [Aircraft], SourceStatus).self) { group in
+            for s in sources {
+                group.addTask { await FeedClient.fetch(s, lat: lat, lon: lon, dist: dist, receiverURL: receiver) }
+            }
+            var out: [(String, [Aircraft], SourceStatus)] = []
+            for await r in group { out.append(r) }
+            return out
+        }
+        var newStatus: [String: SourceStatus] = [:]
+        for (id, _, st) in results { newStatus[id] = st }
+        status = newStatus
+        ingest(Parsers.merge(results.map(\.1)))
+    }
+
+    private func ingest(_ list: [Aircraft]) {
+        let now = Date()
+        for a in list {
+            if let prev = aircraft[a.hex], a.ts < prev.ts { continue }
+            aircraft[a.hex] = a
+            var t = trails[a.hex] ?? []
+            if let last = t.last, abs(last.coordinate.latitude - a.lat) + abs(last.coordinate.longitude - a.lon) < 0.002 {
+                // not moved enough to add a point
+            } else {
+                t.append(TrailPoint(coordinate: a.coordinate, alt: a.alt ?? 0, time: now))
+                if t.count > 400 { t.removeFirst(t.count - 400) }
+            }
+            trails[a.hex] = t
+        }
+        let nowMs = now.timeIntervalSince1970 * 1000
+        for (hex, a) in aircraft {
+            let limit = hex == selectedHex ? 300.0 : staleSeconds
+            if nowMs - a.ts > limit * 1000 {
+                aircraft[hex] = nil
+                trails[hex] = nil
+            }
+        }
+        lastUpdate = now
+        revision += 1
+    }
+
+    /// Put a search result on the map even if it is outside the polled area.
+    func add(_ a: Aircraft) {
+        if aircraft[a.hex] == nil {
+            aircraft[a.hex] = a
+            trails[a.hex] = [TrailPoint(coordinate: a.coordinate, alt: a.alt ?? 0, time: .now)]
+        }
+        revision += 1
+    }
+
+    func select(_ hex: String?, fly: Bool = false) {
+        selectedHex = hex
+        guard let hex, let a = aircraft[hex] else { return }
+        if fly { flyTo = a.coordinate }
+        Task { await loadDetails(for: a) }
+    }
+
+    // MARK: Search
+
+    func localMatches(_ text: String) -> [Aircraft] {
+        let s = text.trimmingCharacters(in: .whitespaces).uppercased()
+        guard s.count >= 2 else { return [] }
+        let plain = s.replacingOccurrences(of: "-", with: "")
+        return Array(aircraft.values.filter {
+            ($0.flight ?? "").uppercased().hasPrefix(s)
+                || ($0.reg ?? "").uppercased().replacingOccurrences(of: "-", with: "").hasPrefix(plain)
+                || $0.hex.uppercased().hasPrefix(s)
+        }.prefix(8))
+    }
+
+    func searchWorldwide(_ text: String) async -> [Aircraft] {
+        await FeedClient.find(text)
+    }
+
+    // MARK: Details
+
+    func toggleSaved(_ a: Aircraft) {
+        if saved[a.hex] != nil { saved[a.hex] = nil } else { saved[a.hex] = a.title }
+    }
+
+    func loadDetails(for a: Aircraft) async {
+        if let flight = a.flight, routes[flight] == nil {
+            routes[flight] = .some(nil)
+            routes[flight] = await FeedClient.route(callsign: flight, near: a.coordinate)
+        }
+        if photos[a.hex] == nil, a.hex.count == 6 {
+            photos[a.hex] = .some(nil)
+            photos[a.hex] = await FeedClient.photo(hex: a.hex)
+        }
+    }
+
+    func route(for a: Aircraft) -> Route? { a.flight.flatMap { routes[$0] ?? nil } }
+    func photo(for a: Aircraft) -> Photo? { photos[a.hex] ?? nil }
+    func routeIsLoading(for a: Aircraft) -> Bool { a.flight.map { routes[$0] == nil } ?? false }
+}
+
+struct Route: Equatable {
+    struct Airport: Equatable {
+        var code: String
+        var city: String?
+        var coordinate: CLLocationCoordinate2D?
+        static func == (a: Airport, b: Airport) -> Bool { a.code == b.code }
+    }
+    var origin: Airport
+    var destination: Airport
+}
+
+struct Photo: Equatable {
+    var url: URL
+    var link: URL?
+    var photographer: String?
+}
