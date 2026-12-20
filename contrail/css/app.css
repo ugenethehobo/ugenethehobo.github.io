@@ -166,3 +166,24 @@ button { cursor: pointer; }
 .apt i { width: 9px; height: 9px; border-radius: 50%; background: #060b17; border: 2px solid #A88BFA; box-shadow: 0 0 10px rgba(139, 92, 246, .8); }
 .apt.to i { border-color: #7FE3FF; box-shadow: 0 0 10px rgba(76, 201, 240, .85); }
 .apt span { font: 600 10px var(--mono); color: #e6edf7; padding: 1px 5px; border-radius: 5px; background: rgba(10, 15, 28, .55); border: 1px solid rgba(255, 255, 255, .14); backdrop-filter: blur(6px); }
+
+/* Emergency alerts */
+#alerts-panel { top: calc(76px + var(--safe-t)); right: 68px; }
+.alert-btn { position: relative; }
+.alert-btn .count { position: absolute; top: 4px; right: 4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 9px; line-height: 16px; text-align: center; color: #fff; background: #FF5D5D; box-shadow: 0 0 10px rgba(255, 93, 93, .9); }
+.alert-btn.on svg { stroke: #FF8A8A; filter: drop-shadow(0 0 6px rgba(255, 93, 93, .8)); }
+.alert-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; width: 100%; padding: 9px 10px; margin: 0 0 6px; border-radius: 12px; text-align: left; color: var(--text); background: rgba(255, 93, 93, .08); border: 1px solid rgba(255, 93, 93, .28); cursor: pointer; font: inherit; }
+.alert-row:hover, .alert-row:focus-visible { background: rgba(255, 93, 93, .16); }
+.alert-row .sq { font: 700 12px var(--mono); color: #ffd0d0; padding: 3px 6px; border-radius: 6px; background: rgba(255, 93, 93, .25); box-shadow: 0 0 10px rgba(255, 93, 93, .45); }
+.alert-row b { display: block; font: 600 13px var(--mono); }
+.alert-row small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+.alert-row .meta { font: 500 11px var(--mono); color: var(--faint); text-align: right; }
+.alerts-empty { color: var(--muted); font-size: 12px; padding: 6px 2px 10px; }
+@media (max-width: 640px) { #alerts-panel { left: 8px; right: 8px; width: auto; } }
+
+/* Altitude profile on the flight card */
+.profile { position: relative; height: 64px; margin-top: 2px; }
+.profile svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.profile .lbl { position: absolute; font: 500 10px var(--mono); color: var(--faint); }
+.profile .lbl.top { top: -2px; left: 0; }
+.profile .lbl.bot { bottom: -2px; right: 0; }

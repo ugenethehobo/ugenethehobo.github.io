@@ -151,6 +151,7 @@ function empty() {
 let pollTimer = null;
 let polling = false;
 let slowInFlight = false;
+let lastLolPoll = 0;
 let warnedFar = false;
 
 function schedulePoll(ms) {
@@ -178,8 +179,12 @@ async function poll() {
     // arrives, so one slow network never holds back the map.
     const jobs = [];
     if (ids.length && state.relay) {
-      const fast = ids.filter((id) => SOURCES.find((x) => x.id === id).kind === 'readsb');
-      const slow = ids.filter((id) => !fast.includes(id));
+      // adsb.lol meters its API (500 calls a day without a key) and mostly repeats adsb.fi, so it is asked
+      // every 30 s instead of every refresh, leaving its quota for flight tracks.
+      const lolDue = Date.now() - lastLolPoll > 30000 || !ids.includes('adsbfi') || (state.status.adsbfi && !state.status.adsbfi.ok);
+      const fast = ids.filter((id) => SOURCES.find((x) => x.id === id).kind === 'readsb' && (id !== 'adsblol' || lolDue));
+      if (fast.includes('adsblol')) lastLolPoll = Date.now();
+      const slow = ids.filter((id) => SOURCES.find((x) => x.id === id).kind !== 'readsb');
       if (fast.length) jobs.push(fromRelay(lat, lon, dist, fast));
       // Slow networks run on their own: the fast feeds keep refreshing every few seconds while they answer.
       if (slow.length && !slowInFlight) {
@@ -404,6 +409,7 @@ function buildCard(a) {
     </div>
     <div class="photo" id="c-photo">Loading photo…</div>
     <div class="route" id="c-route"></div>
+    <div class="profile" id="c-prof" aria-hidden="true"></div>
     <div class="stats">
       <div class="stat"><span>Altitude</span><b id="c-alt"></b></div>
       <div class="stat"><span>Speed</span><b id="c-gs"></b></div>
@@ -424,6 +430,38 @@ function buildCard(a) {
   renderRoute(a);
 }
 
+// Altitude over time for the current flight, from its track (the real one once loaded).
+let profileKey = '';
+function renderProfile(a) {
+  const el = $('c-prof');
+  if (!el) return;
+  const pts = a.trail.filter((p) => p[3] && p[2] != null);
+  if (pts.length < 3 || pts[pts.length - 1][3] - pts[0][3] < 120000) {
+    el.hidden = true;
+    return;
+  }
+  const key = `${a.hex}:${pts.length}:${pts[pts.length - 1][3]}`;
+  if (key === profileKey && !el.hidden) return;
+  profileKey = key;
+  el.hidden = false;
+  const W = 300, H = 56;
+  const t0 = pts[0][3], t1 = pts[pts.length - 1][3];
+  const top = Math.max(10000, ...pts.map((p) => p[2])) * 1.08;
+  const xy = pts.map((p) => [((p[3] - t0) / (t1 - t0)) * W, H - (p[2] / top) * H]);
+  const line = xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join('');
+  const stops = ALT_STOPS.filter(([v]) => v <= top).map(([v, c]) => `<stop offset="${(1 - v / top).toFixed(3)}" stop-color="${c}"/>`).reverse().join('');
+  const mins = Math.round((t1 - t0) / 60000);
+  const dur = mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`;
+  const peak = Math.max(...pts.map((p) => p[2]));
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <defs><linearGradient id="pg" x1="0" y1="0" x2="0" y2="1">${stops}</linearGradient>
+      <linearGradient id="pf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4CC9F0" stop-opacity=".28"/><stop offset="1" stop-color="#4CC9F0" stop-opacity="0"/></linearGradient></defs>
+      <path d="${line}L${W},${H}L0,${H}Z" fill="url(#pf)"/>
+      <path d="${line}" fill="none" stroke="url(#pg)" stroke-width="2" vector-effect="non-scaling-stroke" style="filter:drop-shadow(0 0 4px rgba(76,201,240,.6))"/>
+    </svg>
+    <span class="lbl top">${fmt.count(peak)} ft peak</span><span class="lbl bot">${dur} of track</span>`;
+}
+
 function updateCard() {
   const a = state.aircraft.get(state.selected);
   if (!a || !$('c-alt')) return;
@@ -432,6 +470,7 @@ function updateCard() {
   $('c-badge').innerHTML = emg
     ? `<span class="badge emg">${esc(EMERGENCY_TEXT[a.emergency] || `${a.squawk} · Emergency`)}</span>`
     : a.military ? '<span class="badge mil">MILITARY</span>' : '<span class="badge live">LIVE</span>';
+  renderProfile(a);
   const altEl = $('c-alt');
   altEl.textContent = fmt.alt(a);
   const color = a.ground ? '#B4C2D9' : rampColor(a.alt);
@@ -771,8 +810,99 @@ function pick(a) {
   select(a.hex, true);
 }
 
+// ---------- Emergency alerts ----------
+// Aircraft worldwide squawking 7700 / 7600 / 7500, via the relay (adsb.fi open data, shared 45 s cache).
+const SQUAWK_TEXT = { '7700': 'General emergency', '7600': 'Radio failure', '7500': 'Hijack' };
+const alerts = { list: [], seen: new Set(), first: true, notify: store.get('notify', false) && 'Notification' in window && Notification.permission === 'granted' };
+
+async function pollEmergencies() {
+  if (!state.relay) return;
+  try {
+    const r = await fetch(`${state.relay}/api/emergencies`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const list = ((await r.json()).aircraft || []).sort((x, y) => (x.squawk === '7500' ? -1 : 0) - (y.squawk === '7500' ? -1 : 0));
+    const fresh = list.filter((a) => !alerts.seen.has(`${a.hex}:${a.squawk}`));
+    list.forEach((a) => alerts.seen.add(`${a.hex}:${a.squawk}`));
+    alerts.list = list;
+    if (fresh.length) announce(fresh, alerts.first);
+    alerts.first = false;
+    renderAlertsBadge();
+    if (!$('alerts-panel').hidden) renderAlerts();
+  } catch (e) {
+    console.warn('emergencies failed', e);
+  }
+}
+
+function alertTitle(a) {
+  return `${a.flight || a.reg || fmt.hex(a)} · ${a.squawk} ${SQUAWK_TEXT[a.squawk] || 'Emergency'}`;
+}
+
+function alertDetail(a) {
+  return [airlineFor(a.flight) || a.owner, a.desc || a.type, a.ground ? 'on the ground' : a.alt != null ? `${fmt.count(a.alt)} ft` : null].filter(Boolean).join(' · ');
+}
+
+function announce(fresh, first) {
+  // On first load, one summary instead of a burst of alerts for emergencies already in progress.
+  if (first) {
+    toast(fresh.length === 1 ? `Emergency now: ${alertTitle(fresh[0])}` : `${fresh.length} aircraft are squawking emergency codes. Open the bell to see them.`);
+    return;
+  }
+  for (const a of fresh.slice(0, 3)) {
+    toast(`New emergency: ${alertTitle(a)}`);
+    if (alerts.notify && document.visibilityState !== 'visible') {
+      try {
+        const n = new Notification(alertTitle(a), { body: alertDetail(a) || 'Tap to show it on the map', icon: 'icon.svg', tag: `contrail-${a.hex}-${a.squawk}` });
+        n.onclick = () => { window.focus(); pick(a); n.close(); };
+      } catch { /* notifications unavailable */ }
+    }
+  }
+}
+
+function renderAlertsBadge() {
+  const n = alerts.list.length;
+  const c = $('alerts-count');
+  c.hidden = !n;
+  c.textContent = n > 9 ? '9+' : String(n);
+  $('btn-alerts').classList.toggle('on', n > 0);
+  $('btn-alerts').setAttribute('aria-label', n ? `Emergency alerts, ${n} active` : 'Emergency alerts');
+}
+
+function renderAlerts() {
+  const el = $('alerts-list');
+  if (!state.relay) {
+    el.innerHTML = '<div class="alerts-empty">Emergency alerts need the relay (Data sources → Relay).</div>';
+    return;
+  }
+  el.innerHTML = alerts.list.length
+    ? alerts.list.map((a, i) => `<button class="alert-row" data-i="${i}"><span class="sq">${esc(a.squawk)}</span><span><b>${esc(a.flight || a.reg || fmt.hex(a))}</b><small>${esc(SQUAWK_TEXT[a.squawk] || 'Emergency')}${alertDetail(a) ? ' · ' + esc(alertDetail(a)) : ''}</small></span><span class="meta">${a.lat != null ? `${Math.round(distanceNm(map.getCenter().lat, map.getCenter().lng, a.lat, a.lon)).toLocaleString()} nm` : ''}</span></button>`).join('')
+    : '<div class="alerts-empty">No aircraft are squawking an emergency code right now.</div>';
+  el.querySelectorAll('.alert-row').forEach((b) => (b.onclick = () => { openPanel(null); pick(alerts.list[+b.dataset.i]); }));
+  $('ov-notify').checked = alerts.notify;
+}
+
+$('ov-notify').addEventListener('change', async (e) => {
+  if (!e.target.checked) {
+    alerts.notify = false;
+    store.set('notify', false);
+    return;
+  }
+  if (!('Notification' in window)) {
+    e.target.checked = false;
+    toast('This browser does not support notifications.');
+    return;
+  }
+  const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+  alerts.notify = perm === 'granted';
+  e.target.checked = alerts.notify;
+  store.set('notify', alerts.notify);
+  toast(alerts.notify ? 'You will be notified about new emergencies while Contrail is open in a tab.' : 'Notifications are blocked for this site in your browser settings.');
+});
+
+pollEmergencies();
+setInterval(pollEmergencies, 60000);
+
 // ---------- Panels ----------
-const panels = [['btn-filter', 'filter-menu'], ['btn-layers', 'layers-panel'], ['btn-sources', 'sources-panel']];
+const panels = [['btn-filter', 'filter-menu'], ['btn-layers', 'layers-panel'], ['btn-sources', 'sources-panel'], ['btn-alerts', 'alerts-panel']];
 
 function openPanel(id) {
   for (const [btn, panel] of panels) {
@@ -780,6 +910,7 @@ function openPanel(id) {
     $(panel).hidden = !open;
     $(btn).setAttribute('aria-expanded', String(open));
     if (open && panel === 'sources-panel') renderSources();
+    if (open && panel === 'alerts-panel') renderAlerts();
   }
 }
 for (const [btn, panel] of panels) $(btn).addEventListener('click', (e) => { e.stopPropagation(); openPanel(panel); });

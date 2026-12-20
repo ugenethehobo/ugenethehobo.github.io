@@ -58,7 +58,15 @@
   <p class="fine" id="relay-note"></p>
 </section>
 
+<section class="glass popover wide" id="alerts-panel" hidden aria-labelledby="alerts-title">
+  <p class="pop-title" id="alerts-title">Emergencies worldwide</p>
+  <div id="alerts-list"></div>
+  <label class="toggle-row"><span>Notify me about new emergencies</span><input type="checkbox" id="ov-notify"><span class="switch" aria-hidden="true"></span></label>
+  <p class="fine" id="alerts-note">Squawk 7700 is a general emergency, 7600 a radio failure and 7500 a hijack. Updated every minute from adsb.fi.</p>
+</section>
+
 <div class="glass controls" role="group" aria-label="Map controls">
+  <button class="ib alert-btn" id="btn-alerts" aria-label="Emergency alerts" aria-expanded="false" aria-controls="alerts-panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg><span class="count mono" id="alerts-count" hidden></span></button>
   <button class="ib" id="btn-layers" aria-label="Map layers" aria-expanded="false" aria-controls="layers-panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg></button>
   <button class="ib" id="btn-weather" aria-label="Weather radar" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 1.5A3.5 3.5 0 0 0 7 18z"/></svg></button>
   <button class="ib" id="btn-locate" aria-label="Show my location"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3L3 10.5l7.5 3 3 7.5L21 3z"/></svg></button>

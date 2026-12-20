@@ -4,6 +4,7 @@ import { fromReadsb, fromOpenSky, fromOgn, mergeAircraft } from '../lib/normaliz
 import { fetchAll, bbox, resetPauses, pauseFor } from '../lib/sources.js';
 import { parseAdsbdb, routePlausible } from '../lib/routes.js';
 import { parseTrace } from '../lib/trace.js';
+import { fetchEmergencies } from '../lib/emergencies.js';
 import aircraftHandler from '../api/aircraft.js';
 
 const readsb = { hex: 'A3F2C1', flight: 'UAL837  ', r: 'N29981', t: 'B789', alt_baro: 14250, gs: 382, track: 64, baro_rate: 2400, squawk: '3346', category: 'A5', dbFlags: 0, lat: 37.7, lon: -122.3, seen_pos: 1.5, type: 'adsb_icao' };
@@ -138,4 +139,20 @@ test('trace splits at a turnaround hidden in a coverage gap', () => {
   const pts = parseTrace(t);
   assert.equal(pts.length, 2);
   assert.deepEqual(pts[0].slice(0, 2), [-78.03, 19.85]);
+});
+
+test('emergencies merge the three squawk lists and drop stale codes', async () => {
+  const realFetch = globalThis.fetch;
+  const mk = (hex, squawk) => ({ hex, flight: 'TEST1', lat: 40, lon: -74, alt_baro: 9000, squawk, seen_pos: 1, type: 'adsb_icao' });
+  globalThis.fetch = async (url) => {
+    const sq = String(url).split('/').pop();
+    const ac = sq === '7700' ? [mk('a00001', '7700'), mk('a00002', '1200')] : sq === '7600' ? [mk('a00003', '7600')] : [];
+    return new Response(JSON.stringify({ now: Date.now(), ac }), { status: 200 });
+  };
+  try {
+    const r = await fetchEmergencies({ spacingMs: 0 });
+    assert.deepEqual(r.aircraft.map((a) => a.hex).sort(), ['a00001', 'a00003']);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
