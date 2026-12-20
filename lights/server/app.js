@@ -17,13 +17,21 @@ async function readJson(request) {
   }
 }
 
-export function createApi({ home, auth }) {
+export function createApi({ home, auth, varNames = [] }) {
   async function route(request, ip) {
     const url = new URL(request.url);
     const key = `${request.method} ${url.pathname}`;
 
     if (key === 'GET /api/hello') {
-      return json(200, { app: 'home-lights', needsSetup: auth.needsSetup, passcodeSource: auth.source, me: auth.user(request)?.name || null });
+      return json(200, {
+        app: 'home-lights',
+        needsSetup: auth.needsSetup,
+        passcodeSource: auth.source,
+        // Until a passcode comes from Cloudflare: which text variables arrived
+        // (names only), to spot one saved in the wrong place.
+        ...(auth.source === 'cloudflare' ? {} : { variablesSeen: varNames }),
+        me: auth.user(request)?.name || null,
+      });
     }
     if (key === 'POST /api/setup' || key === 'POST /api/login') {
       const body = await readJson(request);

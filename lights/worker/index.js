@@ -10,6 +10,15 @@ import { Home as HomeLogic } from '../server/home.js';
 
 const HUB_ID = /^[a-z0-9-]{4,40}$/;
 
+// A text variable from the Cloudflare dashboard, forgiving small slips in its
+// name (a trailing space or different capitals, easy to type on a phone).
+function textVar(env, name) {
+  for (const [k, v] of Object.entries(env || {})) {
+    if (typeof v === 'string' && k.trim().toUpperCase() === name) return v;
+  }
+  return null;
+}
+
 async function fetchJson(url) {
   const res = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'home-lights/1.0' } });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -48,10 +57,16 @@ export class Home extends DurableObject {
     this.auth = new Auth({
       data: household || {},
       save: (d) => kv.put('household', d),
-      passcode: this.env.HOUSEHOLD_PASSCODE || null,
+      passcode: textVar(this.env, 'HOUSEHOLD_PASSCODE'),
       secure: true,
     });
-    this.api = createApi({ home: this.home, auth: this.auth });
+    // Names (never values) of the text variables this server can see, so the
+    // sign-in page can explain a passcode variable that isn't arriving.
+    const varNames = Object.entries(this.env || {})
+      .filter(([, v]) => typeof v === 'string')
+      .map(([k]) => k)
+      .slice(0, 20);
+    this.api = createApi({ home: this.home, auth: this.auth, varNames });
   }
 
   #send(id, msg) {
