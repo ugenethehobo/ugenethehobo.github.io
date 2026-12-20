@@ -2,7 +2,8 @@
 import { CONFIG } from './config.js';
 import { BASEMAPS, basemapById, styleFor, isLight, weatherTiles } from './basemaps.js';
 import { addAircraftImages, shapeFor } from './icons.js';
-import { ALT_STOPS, fmt, airlineFor, isAirliner, isHeli, isEmergency, EMERGENCY_TEXT, distanceNm, predict, esc } from './format.js';
+import { ALT_STOPS, fmt, airlineFor, isAirliner, isHeli, isEmergency, EMERGENCY_TEXT, distanceNm, predict, esc, greatCircle } from './format.js';
+import { fetchTrace } from '../relay/lib/trace.js';
 import { SOURCES, fetchAll, findAircraft, MAX_DIST_NM } from '../relay/lib/sources.js';
 import { fromReadsb, mergeAircraft } from '../relay/lib/normalize.js';
 
@@ -33,6 +34,7 @@ const state = {
   lastPoll: 0,
   routes: new Map(),
   photos: new Map(),
+  traces: new Map(), // hex -> 'loading' | 'none' | 'done'
 };
 
 const FILTERS = [
@@ -75,8 +77,15 @@ async function setupLayers() {
   addAircraftImages(map);
   const light = isLight(state.basemap);
   if (state.weather) await addWeather();
+  map.addSource('route', { type: 'geojson', data: empty() });
   map.addSource('trails', { type: 'geojson', data: empty() });
   map.addSource('ac', { type: 'geojson', data: empty() });
+  // The selected flight's planned path: origin to where our track starts, and from the plane to the destination.
+  map.addLayer({ id: 'route-glow', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': ['case', ['==', ['get', 'part'], 'ahead'], '#7FE3FF', '#8B5CF6'], 'line-width': 6, 'line-blur': 5, 'line-opacity': 0.25 } });
+  map.addLayer({ id: 'route-line', type: 'line', source: 'route', layout: { 'line-join': 'round' },
+    paint: { 'line-color': ['case', ['==', ['get', 'part'], 'ahead'], '#7FE3FF', '#A88BFA'], 'line-width': 1.8,
+      'line-dasharray': [2, 2.5], 'line-opacity': ['case', ['==', ['get', 'part'], 'ahead'], 0.85, 0.6] } });
   map.addLayer({ id: 'trail-glow', type: 'line', source: 'trails', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': altRamp, 'line-width': ['case', ['get', 'sel'], 10, 5], 'line-blur': 6, 'line-opacity': ['case', ['get', 'sel'], 0.55, 0.18] } });
   map.addLayer({ id: 'trail-line', type: 'line', source: 'trails', layout: { 'line-cap': 'round', 'line-join': 'round' },
@@ -141,6 +150,7 @@ function empty() {
 // ---------- Data ----------
 let pollTimer = null;
 let polling = false;
+let slowInFlight = false;
 let warnedFar = false;
 
 function schedulePoll(ms) {
@@ -164,14 +174,37 @@ async function poll() {
     const lat = +c.lat.toFixed(3);
     const lon = +c.lng.toFixed(3);
     const ids = [...state.sources].filter((id) => SOURCES.some((s) => s.id === id));
+    // Fast community feeds and slower networks are asked separately, and each answer is drawn as soon as it
+    // arrives, so one slow network never holds back the map.
     const jobs = [];
-    if (ids.length) jobs.push(state.relay ? fromRelay(lat, lon, dist, ids) : fetchAll({ lat, lon, dist, ids, only: ['readsb'] }).then((r) => markDirect(r, ids)));
+    if (ids.length && state.relay) {
+      const fast = ids.filter((id) => SOURCES.find((x) => x.id === id).kind === 'readsb');
+      const slow = ids.filter((id) => !fast.includes(id));
+      if (fast.length) jobs.push(fromRelay(lat, lon, dist, fast));
+      // Slow networks run on their own: the fast feeds keep refreshing every few seconds while they answer.
+      if (slow.length && !slowInFlight) {
+        slowInFlight = true;
+        fromRelay(lat, lon, dist, slow).then((r) => {
+          Object.assign(state.status, r.sources);
+          ingest(r.aircraft);
+          renderStatus();
+        }, (e) => console.warn('slow sources failed', e)).finally(() => { slowInFlight = false; });
+      }
+    } else if (ids.length) {
+      jobs.push(fetchAll({ lat, lon, dist, ids, only: ['readsb'], timeout: 4000 }).then((r) => markDirect(r, ids)));
+    }
     if (state.receiver && state.sources.has('receiver')) jobs.push(fromReceiver());
-    const results = await Promise.all(jobs);
-    const status = {};
-    for (const r of results) Object.assign(status, r.sources);
-    state.status = status;
-    ingest(mergeAircraft(results.map((r) => r.aircraft)));
+    const status = { ...state.status };
+    for (const k of Object.keys(status)) if (!ids.includes(k) && k !== 'receiver') delete status[k];
+    let failed = 0;
+    await Promise.all(jobs.map((job) => job.then((r) => {
+      Object.assign(status, r.sources);
+      delete status.relay;
+      state.status = status;
+      ingest(r.aircraft);
+      renderStatus();
+    }, (e) => { failed++; console.warn('poll part failed', e); })));
+    if (failed && failed === jobs.length) throw new Error('Relay could not be reached');
     state.lastPoll = Date.now();
     renderStatus();
   } catch (e) {
@@ -220,14 +253,14 @@ function ingest(list) {
   for (const a of list) {
     const prev = state.aircraft.get(a.hex);
     if (!prev) {
-      state.aircraft.set(a.hex, { ...a, trail: [[a.lon, a.lat, a.alt ?? 0]] });
+      state.aircraft.set(a.hex, { ...a, trail: [[a.lon, a.lat, a.alt ?? 0, a.ts]] });
       continue;
     }
     if (a.ts < prev.ts) continue;
     const trail = prev.trail;
     const last = trail[trail.length - 1];
     if (Math.abs(last[0] - a.lon) + Math.abs(last[1] - a.lat) > 0.002) {
-      trail.push([a.lon, a.lat, a.alt ?? last[2]]);
+      trail.push([a.lon, a.lat, a.alt ?? last[2], a.ts]);
       if (trail.length > 400) trail.splice(0, trail.length - 400);
     }
     state.aircraft.set(a.hex, { ...prev, ...a, trail });
@@ -276,6 +309,7 @@ function render(force = false) {
   }
   src.setData({ type: 'FeatureCollection', features: feats });
   map.getSource('trails').setData({ type: 'FeatureCollection', features: trails });
+  renderRouteLine();
   renderTags(tags.slice(0, 150));
   state.shown = shown;
   if (state.follow && state.selected) {
@@ -340,6 +374,7 @@ function select(hex, fly = false) {
   render(true);
   loadRoute(a);
   loadPhoto(a);
+  loadTrace(a);
 }
 
 function buildCard(a) {
@@ -425,6 +460,76 @@ async function loadRoute(a) {
   }
   const cur = state.aircraft.get(state.selected);
   if (cur && cur.flight === a.flight) renderRoute(cur);
+}
+
+// The full track flown so far, from the networks' history files. Fetched by the browser,
+// since those hosts refuse Vercel's servers. If none answers, the trail starts where we first saw the plane.
+async function loadTrace(a) {
+  if (!/^[0-9a-f]{6}$/.test(a.hex) || state.traces.has(a.hex)) return;
+  state.traces.set(a.hex, 'loading');
+  let t;
+  try {
+    t = await fetchTrace(a.hex, { timeout: 5000 });
+  } catch {
+    t = { points: [] };
+  }
+  const cur = state.aircraft.get(a.hex);
+  if (!cur || !t.points.length) {
+    state.traces.set(a.hex, 'none');
+    return;
+  }
+  const lastTs = t.points[t.points.length - 1][3];
+  // Keep our own newer points after the history ends.
+  const newer = cur.trail.filter((p) => p[3] && p[3] > lastTs);
+  cur.trail = [...t.points, ...newer];
+  state.traces.set(a.hex, 'done');
+  render(true);
+}
+
+let airportMarkers = [];
+let routeKey = '';
+
+function renderRouteLine() {
+  const src = map.getSource('route');
+  if (!src) return;
+  const a = state.selected && state.aircraft.get(state.selected);
+  const r = a && a.flight && state.routes.get(a.flight);
+  const o = r && r.airports && r.airports[0];
+  const d = r && r.airports && r.airports[r.airports.length - 1];
+  const feats = [];
+  if (a && a._pos && o && d && o.lat != null && d.lat != null) {
+    const pos = a._pos;
+    const first = a.trail && a.trail.length ? a.trail[0] : pos;
+    // Origin to the start of our track, if the track does not already begin near the origin.
+    if (distanceNm(o.lat, o.lon, first[1], first[0]) > 8) {
+      feats.push({ type: 'Feature', properties: { part: 'flown' }, geometry: { type: 'LineString', coordinates: unwrapTo(greatCircle([o.lon, o.lat], [first[0], first[1]]), first[0], true) } });
+    }
+    if (!a.ground && distanceNm(pos[1], pos[0], d.lat, d.lon) > 2) {
+      feats.push({ type: 'Feature', properties: { part: 'ahead' }, geometry: { type: 'LineString', coordinates: unwrapTo(greatCircle(pos, [d.lon, d.lat]), pos[0], false) } });
+    }
+  }
+  src.setData({ type: 'FeatureCollection', features: feats });
+  // Airport pins, rebuilt only when the selected route changes.
+  const key = feats.length || (a && o && d) ? `${a.hex}:${o.iata || o.icao}-${d.iata || d.icao}` : '';
+  if (key === routeKey) return;
+  routeKey = key;
+  airportMarkers.forEach((m) => m.remove());
+  airportMarkers = [];
+  if (!key) return;
+  for (const [ap, role] of [[o, 'from'], [d, 'to']]) {
+    if (ap.lat == null) continue;
+    const el = document.createElement('div');
+    el.className = `apt ${role}`;
+    el.innerHTML = `<i></i><span class="mono">${esc(ap.iata || ap.icao || '')}</span>`;
+    airportMarkers.push(new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([ap.lon, ap.lat]).addTo(map));
+  }
+}
+
+// Shift a line by whole turns of 360° so it meets the plane's track (which uses the map's longitudes).
+function unwrapTo(coords, lon, endAtLon) {
+  const ref = endAtLon ? coords[coords.length - 1][0] : coords[0][0];
+  const k = Math.round((lon - ref) / 360) * 360;
+  return k ? coords.map(([x, y]) => [x + k, y]) : coords;
 }
 
 function renderRoute(a) {
@@ -707,7 +812,8 @@ $('ov-trails').checked = state.allTrails;
 $('ov-labels').checked = state.labels;
 renderFilters();
 renderBasemaps();
-map.once('load', async () => {
+// Ask for aircraft straight away; the map draws them as soon as its style is ready.
+(async () => {
   await poll();
   if (state.selected) {
     if (state.aircraft.has(state.selected)) select(state.selected);
@@ -718,7 +824,7 @@ map.once('load', async () => {
       if (hit) pick(hit); else state.selected = null;
     }
   }
-});
+})();
 
 // For debugging in the browser console.
 window.contrail = { map, state };

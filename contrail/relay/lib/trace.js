@@ -33,24 +33,43 @@ export function parseTrace(j) {
   return out;
 }
 
+// OpenSky /tracks/all: { path: [[time, lat, lon, baroAltMetres, track, onGround], ...] }
+export function parseOpenSkyTrack(j) {
+  if (!j || !Array.isArray(j.path)) return [];
+  return j.path
+    .filter((p) => Number.isFinite(p[1]) && Number.isFinite(p[2]))
+    .map((p) => [+p[2].toFixed(5), +p[1].toFixed(5), p[5] ? 0 : Number.isFinite(p[3]) ? Math.round(p[3] * 3.28084) : null, p[0] * 1000]);
+}
+
+// Tries every history source at once and returns the first one with points.
+// Vercel's servers are refused by these hosts, so the web app calls this from the browser.
 export async function fetchTrace(hex, opts = {}) {
   const h = String(hex || '').toLowerCase();
   if (!/^~?[0-9a-f]{6}$/.test(h)) throw new Error('bad hex');
+  const timeout = () => (AbortSignal.timeout ? AbortSignal.timeout(opts.timeout || 5000) : undefined);
+  const tries = [
+    ...TRACE_HOSTS.map((host) => ({
+      id: host.id,
+      url: `${host.base}/data/traces/${h.slice(-2)}/trace_full_${h}.json`,
+      parse: parseTrace,
+    })),
+    { id: 'opensky', url: `https://opensky-network.org/api/tracks/all?icao24=${h.replace('~', '')}&time=0`, parse: parseOpenSkyTrack },
+  ];
   const errors = {};
-  for (const host of TRACE_HOSTS) {
-    try {
-      const url = `${host.base}/data/traces/${h.slice(-2)}/trace_full_${h}.json`;
-      const res = await fetch(url, {
-        headers: { ...opts.headers, Referer: `${host.base}/`, Accept: 'application/json' },
-        signal: AbortSignal.timeout(opts.timeout || 4000),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const points = parseTrace(await res.json());
-      if (points.length) return { source: host.id, points, errors };
-      errors[host.id] = 'no points';
-    } catch (e) {
-      errors[host.id] = String(e && e.message ? e.message : e);
-    }
+  try {
+    return await Promise.any(tries.map(async (t) => {
+      try {
+        const res = await fetch(t.url, { headers: opts.headers, signal: timeout() });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const points = t.parse(await res.json());
+        if (!points.length) throw new Error('no points');
+        return { source: t.id, points };
+      } catch (e) {
+        errors[t.id] = String(e && e.message ? e.message : e);
+        throw e;
+      }
+    }));
+  } catch {
+    return { source: null, points: [], errors };
   }
-  return { source: null, points: [], errors };
 }

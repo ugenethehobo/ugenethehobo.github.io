@@ -117,18 +117,38 @@ final class FeedStore {
         let lat = center.latitude, lon = center.longitude
         let sources = FeedSource.all.filter { enabled.contains($0.id) }
         let receiver = receiverURL
-        let results = await withTaskGroup(of: (String, [Aircraft], SourceStatus).self) { group in
-            for s in sources {
+        // A network that keeps failing is skipped for a while, so it never slows every refresh.
+        let now = Date()
+        var newStatus = status.filter { key, _ in sources.contains { $0.id == key } }
+        let active = sources.filter { s in
+            guard let until = pausedUntil[s.id], until > now else { return true }
+            return false
+        }
+        await withTaskGroup(of: (String, [Aircraft], SourceStatus).self) { group in
+            for s in active {
                 group.addTask { await FeedClient.fetch(s, lat: lat, lon: lon, dist: dist, receiverURL: receiver) }
             }
-            var out: [(String, [Aircraft], SourceStatus)] = []
-            for await r in group { out.append(r) }
-            return out
+            // Draw each network's aircraft as soon as it answers instead of waiting for the slowest one.
+            for await (id, list, st) in group {
+                newStatus[id] = st
+                if st.ok {
+                    pausedUntil[id] = nil
+                } else {
+                    pausedUntil[id] = Date().addingTimeInterval(Self.pauseSeconds(for: st.error ?? ""))
+                }
+                status = newStatus
+                ingest(list)
+            }
         }
-        var newStatus: [String: SourceStatus] = [:]
-        for (id, _, st) in results { newStatus[id] = st }
-        status = newStatus
-        ingest(Parsers.merge(results.map(\.1)))
+    }
+
+    private var pausedUntil: [String: Date] = [:]
+
+    static func pauseSeconds(for error: String) -> TimeInterval {
+        if error.contains("401") || error.contains("403") { return 600 }
+        if error.contains("429") { return 60 }
+        if error.localizedCaseInsensitiveContains("timed out") || error.localizedCaseInsensitiveContains("timeout") { return 180 }
+        return 20
     }
 
     private func ingest(_ list: [Aircraft]) {

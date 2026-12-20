@@ -91,3 +91,29 @@ export function predict(a, now) {
 export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+
+// Points along the great circle from a to b ([lon, lat] each), longitudes kept continuous across ±180°.
+export function greatCircle(a, b, n = 64) {
+  const r = Math.PI / 180;
+  const [l1, p1] = [a[0] * r, a[1] * r];
+  const [l2, p2] = [b[0] * r, b[1] * r];
+  const d = 2 * Math.asin(Math.sqrt(Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin((l2 - l1) / 2) ** 2));
+  if (!(d > 1e-6)) return [a, b];
+  const out = [];
+  let prev = null;
+  for (let i = 0; i <= n; i++) {
+    const f = i / n;
+    const A = Math.sin((1 - f) * d) / Math.sin(d);
+    const B = Math.sin(f * d) / Math.sin(d);
+    const x = A * Math.cos(p1) * Math.cos(l1) + B * Math.cos(p2) * Math.cos(l2);
+    const y = A * Math.cos(p1) * Math.sin(l1) + B * Math.cos(p2) * Math.sin(l2);
+    const z = A * Math.sin(p1) + B * Math.sin(p2);
+    let lon = Math.atan2(y, x) / r;
+    const lat = Math.atan2(z, Math.sqrt(x * x + y * y)) / r;
+    if (prev != null) while (lon - prev > 180) lon -= 360;
+    if (prev != null) while (prev - lon > 180) lon += 360;
+    prev = lon;
+    out.push([lon, lat]);
+  }
+  return out;
+}

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fromReadsb, fromOpenSky, fromOgn, mergeAircraft } from '../lib/normalize.js';
 import { fetchAll, bbox, resetPauses, pauseFor } from '../lib/sources.js';
-import { parseTrace } from '../lib/trace.js';
+import { parseTrace, parseOpenSkyTrack } from '../lib/trace.js';
 import aircraftHandler from '../api/aircraft.js';
 
 const readsb = { hex: 'A3F2C1', flight: 'UAL837  ', r: 'N29981', t: 'B789', alt_baro: 14250, gs: 382, track: 64, baro_rate: 2400, squawk: '3346', category: 'A5', dbFlags: 0, lat: 37.7, lon: -122.3, seen_pos: 1.5, type: 'adsb_icao' };
@@ -126,4 +126,9 @@ test('aircraft handler answers with CORS and cache headers', async () => {
   assert.equal(j.aircraft.length, 1);
   assert.deepEqual(j.aircraft[0].src.sort(), ['adsblol', 'airplaneslive']);
   assert.equal(j.query.dist, 100);
+});
+
+test('opensky track converts metres and ground', () => {
+  const pts = parseOpenSkyTrack({ path: [[100, 40, -74, null, 90, true], [160, 40.1, -73.9, 3048, 90, false]] });
+  assert.deepEqual(pts, [[-74, 40, 0, 100000], [-73.9, 40.1, 10000, 160000]]);
 });

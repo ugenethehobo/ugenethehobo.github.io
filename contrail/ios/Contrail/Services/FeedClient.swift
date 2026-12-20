@@ -8,7 +8,7 @@ import FoundationNetworking
 enum FeedClient {
     private static let session: URLSession = {
         let c = URLSessionConfiguration.default
-        c.timeoutIntervalForRequest = 6
+        c.timeoutIntervalForRequest = 4
         c.httpAdditionalHeaders = ["User-Agent": "Contrail-iOS/0.1"]
         return URLSession(configuration: c)
     }()

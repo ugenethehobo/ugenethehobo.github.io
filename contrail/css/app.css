@@ -160,3 +160,9 @@ button { cursor: pointer; }
   #layers-panel, #sources-panel { left: 8px; right: 8px; width: auto; }
 }
 @media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
+
+/* Airport pins for the selected flight's origin and destination */
+.apt { display: flex; align-items: center; gap: 6px; pointer-events: none; }
+.apt i { width: 9px; height: 9px; border-radius: 50%; background: #060b17; border: 2px solid #A88BFA; box-shadow: 0 0 10px rgba(139, 92, 246, .8); }
+.apt.to i { border-color: #7FE3FF; box-shadow: 0 0 10px rgba(76, 201, 240, .85); }
+.apt span { font: 600 10px var(--mono); color: #e6edf7; padding: 1px 5px; border-radius: 5px; background: rgba(10, 15, 28, .55); border: 1px solid rgba(255, 255, 255, .14); backdrop-filter: blur(6px); }
