@@ -92,13 +92,13 @@ async function setupLayers() {
     paint: { 'line-color': altRamp, 'line-width': ['case', ['get', 'sel'], 3, 1.4], 'line-opacity': ['case', ['get', 'sel'], 1, 0.5] } });
   map.addLayer({ id: 'ac-glow', type: 'circle', source: 'ac',
     paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 3, ['case', ['get', 'sel'], 14, 5], 8, ['case', ['get', 'sel'], 24, 11], 12, ['case', ['get', 'sel'], 34, 16]],
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 2, ['case', ['get', 'sel'], 14, 3], 8, ['case', ['get', 'sel'], 24, 11], 12, ['case', ['get', 'sel'], 34, 16]],
       'circle-color': colorExpr, 'circle-blur': 1, 'circle-opacity': light ? 0.35 : 0.5,
     } });
   map.addLayer({ id: 'ac-icon', type: 'symbol', source: 'ac',
     layout: {
       'icon-image': ['get', 'icon'],
-      'icon-size': ['interpolate', ['linear'], ['zoom'], 3, ['case', ['get', 'sel'], 0.62, 0.4], 7, ['case', ['get', 'sel'], 0.85, 0.6], 11, ['case', ['get', 'sel'], 1.1, 0.85]],
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 2, ['case', ['get', 'sel'], 0.6, 0.22], 5, ['case', ['get', 'sel'], 0.7, 0.36], 7, ['case', ['get', 'sel'], 0.85, 0.6], 11, ['case', ['get', 'sel'], 1.1, 0.85]],
       'icon-rotate': ['get', 'track'], 'icon-rotation-alignment': 'map',
       'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'z'],
     },
@@ -153,6 +153,8 @@ let polling = false;
 let slowInFlight = false;
 let lastLolPoll = 0;
 let warnedFar = false;
+/** True while the view is wider than one 250 nm query; the wide area is then filled in tile by tile. */
+let wide = false;
 
 function schedulePoll(ms) {
   clearTimeout(pollTimer);
@@ -167,9 +169,12 @@ async function poll() {
     const c = map.getCenter();
     const b = map.getBounds();
     let dist = Math.ceil(distanceNm(c.lat, c.lng, b.getNorth(), b.getEast()) * 1.1);
-    if (dist > MAX_DIST_NM && !warnedFar) {
+    const wasWide = wide;
+    wide = dist > MAX_DIST_NM && state.sources.has('adsbfi');
+    if (wide && !wasWide) startTiles();
+    if (dist > MAX_DIST_NM && !wide && !warnedFar) {
       warnedFar = true;
-      toast(`Zoomed far out: showing aircraft within ${MAX_DIST_NM} nm of the map centre.`);
+      toast(`Zoomed far out: showing aircraft within ${MAX_DIST_NM} nm of the map centre. Turn on adsb.fi to fill in the whole view.`);
     }
     dist = Math.min(MAX_DIST_NM, Math.max(5, dist));
     const lat = +c.lat.toFixed(3);
@@ -182,7 +187,8 @@ async function poll() {
       // adsb.lol meters its API (500 calls a day without a key) and mostly repeats adsb.fi, so it is asked
       // every 30 s instead of every refresh, leaving its quota for flight tracks.
       const lolDue = Date.now() - lastLolPoll > 30000 || !ids.includes('adsbfi') || (state.status.adsbfi && !state.status.adsbfi.ok);
-      const fast = ids.filter((id) => SOURCES.find((x) => x.id === id).kind === 'readsb' && (id !== 'adsblol' || lolDue));
+      // In a wide view adsb.fi is asked tile by tile instead (see tileLoop), within its one-request-a-second limit.
+      const fast = ids.filter((id) => SOURCES.find((x) => x.id === id).kind === 'readsb' && (id !== 'adsblol' || lolDue) && !(wide && id === 'adsbfi'));
       if (fast.includes('adsblol')) lastLolPoll = Date.now();
       const slow = ids.filter((id) => SOURCES.find((x) => x.id === id).kind !== 'readsb');
       if (fast.length) jobs.push(fromRelay(lat, lon, dist, fast));
@@ -221,6 +227,73 @@ async function poll() {
     polling = false;
     schedulePoll(CONFIG.pollMs);
   }
+}
+
+// ---------- Wide views: a grid of 250 nm tiles ----------
+// The free networks answer at most 250 nm around a point, and adsb.fi refuses more than about one request a
+// second. So a zoomed-out view is covered by a grid of overlapping 250 nm circles, asked one at a time,
+// nearest the centre first, then refreshed oldest first. adsb.fi is used because it isn't metered.
+const TILE_DEG = 5.5;      // rows 5.5° apart: 250 nm circles on this grid overlap with no gaps
+const TILE_GAP_MS = 1250;
+const MAX_TILES = 60;
+const tileAge = new Map(); // tile key -> when it was last fetched
+let tileTimer = null;
+let tileSweepMs = 0;
+
+function startTiles() {
+  clearTimeout(tileTimer);
+  tileTimer = setTimeout(tileLoop, 200);
+}
+
+function viewTiles() {
+  const b = map.getBounds();
+  const c = map.getCenter();
+  const s = Math.max(-84, b.getSouth()), n = Math.min(84, b.getNorth());
+  let w = b.getWest(), e = b.getEast();
+  if (e - w >= 360) { w = -180; e = 180; }
+  const tiles = [];
+  for (let r = Math.floor(s / TILE_DEG); r * TILE_DEG < n; r++) {
+    const lat = (r + 0.5) * TILE_DEG;
+    const step = TILE_DEG / Math.max(0.12, Math.cos((lat * Math.PI) / 180));
+    for (let k = Math.floor(w / step); k * step < e; k++) {
+      let lon = (k + 0.5) * step;
+      const key = `${r}:${k}`;
+      lon = ((lon + 540) % 360) - 180;
+      tiles.push({ key, lat: +lat.toFixed(2), lon: +lon.toFixed(2), d: distanceNm(c.lat, c.lng, lat, lon) });
+    }
+  }
+  tiles.sort((x, y) => x.d - y.d);
+  return tiles.slice(0, MAX_TILES);
+}
+
+async function tileLoop() {
+  if (!wide || !state.sources.has('adsbfi')) { wide = false; return; }
+  if (document.hidden) { tileTimer = setTimeout(tileLoop, 3000); return; }
+  const tiles = viewTiles();
+  tileSweepMs = tiles.length * TILE_GAP_MS;
+  // Never-fetched tiles first (nearest first), then the one refreshed longest ago.
+  let next = null;
+  for (const t of tiles) {
+    const at = tileAge.get(t.key) || 0;
+    if (!next || at < next.at) next = { ...t, at };
+  }
+  const started = Date.now();
+  let wait = TILE_GAP_MS;
+  try {
+    const r = state.relay
+      ? await fromRelay(next.lat, next.lon, MAX_DIST_NM, ['adsbfi'])
+      : await fetchAll({ lat: next.lat, lon: next.lon, dist: MAX_DIST_NM, ids: ['adsbfi'], only: ['readsb'], timeout: 4000 });
+    const st = r.sources && r.sources.adsbfi;
+    if (st && !st.ok) wait = 5000; // refused or paused: back off, then carry on
+    else tileAge.set(next.key, Date.now());
+    if (st) { state.status.adsbfi = { ...st, count: state.shown }; renderStatus(); }
+    ingest(r.aircraft || []);
+  } catch (e) {
+    console.warn('tile failed', e);
+    wait = 5000;
+  }
+  // The gap runs from the start of this request, so tiles go out about once every 1.25 s.
+  tileTimer = setTimeout(tileLoop, Math.max(100, wait - (Date.now() - started)));
 }
 
 async function fromRelay(lat, lon, dist, ids) {
@@ -272,7 +345,8 @@ function ingest(list) {
     state.aircraft.set(a.hex, { ...prev, ...a, trail });
   }
   for (const [hex, a] of state.aircraft) {
-    const limit = hex === state.selected ? 5 * 60000 : CONFIG.staleMs;
+    // In a wide view a tile is refreshed once a sweep, so its aircraft are kept until the next pass.
+    const limit = hex === state.selected ? 5 * 60000 : wide ? Math.max(CONFIG.staleMs, tileSweepMs + 30000) : CONFIG.staleMs;
     if (now - a.ts > limit) state.aircraft.delete(hex);
   }
   if (state.selected) updateCard();

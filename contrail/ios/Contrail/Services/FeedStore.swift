@@ -91,6 +91,7 @@ final class FeedStore {
 
     func start() {
         guard loop == nil else { return }
+        startTiles()
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.poll()
@@ -123,10 +124,16 @@ final class FeedStore {
         // A network that keeps failing is skipped for a while, so it never slows every refresh.
         let now = Date()
         var newStatus = status.filter { key, _ in sources.contains { $0.id == key } }
+        // adsb.lol meters keyless use (500 calls a day per address) and mostly repeats adsb.fi: ask it every 30 s.
+        let fiOK = enabled.contains("adsbfi") && status["adsbfi"]?.ok != false
+        let lolDue = now.timeIntervalSince(lastLolPoll) > 30 || !fiOK
         let active = sources.filter { s in
-            guard let until = pausedUntil[s.id], until > now else { return true }
-            return false
+            if let until = pausedUntil[s.id], until > now { return false }
+            if s.id == "adsblol" && !lolDue { return false }
+            if s.id == "adsbfi" && wide { return false } // the tile loop asks adsb.fi instead
+            return true
         }
+        if active.contains(where: { $0.id == "adsblol" }) { lastLolPoll = now }
         await withTaskGroup(of: (String, [Aircraft], SourceStatus).self) { group in
             for s in active {
                 group.addTask { await FeedClient.fetch(s, lat: lat, lon: lon, dist: dist, receiverURL: receiver) }
@@ -146,6 +153,68 @@ final class FeedStore {
     }
 
     private var pausedUntil: [String: Date] = [:]
+    private var lastLolPoll = Date.distantPast
+
+    // MARK: Wide views
+
+    /// True when the view is wider than one 250 nm query. adsb.fi then fills the view in with a grid of
+    /// overlapping 250 nm tiles, one request every 1.25 s (it allows about one a second), nearest first.
+    var wide: Bool { radiusNm > Double(FeedSource.maxDistanceNm) && enabled.contains("adsbfi") }
+    private var tileAge: [String: Date] = [:]
+    private var tileLoop: Task<Void, Never>?
+    private var tileSweep: TimeInterval = 0
+
+    struct Tile: Equatable { var key: String; var lat: Double; var lon: Double; var dist: Double }
+
+    /// Tile centres covering a circle of `radiusNm` around `center`, nearest first, at most `limit`.
+    nonisolated static func tiles(center: CLLocationCoordinate2D, radiusNm: Double, limit: Int = 60) -> [Tile] {
+        let deg = 5.5
+        let dLat = radiusNm / 60
+        let s = max(-84, center.latitude - dLat), n = min(84, center.latitude + dLat)
+        let dLon = min(180, radiusNm / (60 * max(0.12, cos(center.latitude * .pi / 180))))
+        let w = center.longitude - dLon, e = center.longitude + dLon
+        var out: [Tile] = []
+        var r = Int(floor(s / deg))
+        while Double(r) * deg < n {
+            let lat = (Double(r) + 0.5) * deg
+            let step = deg / max(0.12, cos(lat * .pi / 180))
+            var k = Int(floor(w / step))
+            while Double(k) * step < e {
+                var lon = (Double(k) + 0.5) * step
+                lon = (lon + 540).truncatingRemainder(dividingBy: 360) - 180
+                let c = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+                out.append(Tile(key: "\(r):\(k)", lat: lat, lon: lon, dist: Geo.distanceNm(center, c)))
+                k += 1
+            }
+            r += 1
+        }
+        return Array(out.sorted { $0.dist < $1.dist }.prefix(limit))
+    }
+
+    private func startTiles() {
+        guard tileLoop == nil else { return }
+        tileLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let started = Date()
+                var wait: TimeInterval = 1.25
+                if self.wide, let fi = FeedSource.all.first(where: { $0.id == "adsbfi" }) {
+                    let tiles = Self.tiles(center: self.center, radiusNm: self.radiusNm)
+                    self.tileSweep = Double(tiles.count) * 1.25
+                    // Never-fetched tiles first (nearest first), then the one refreshed longest ago.
+                    if let next = tiles.min(by: { (self.tileAge[$0.key] ?? .distantPast) < (self.tileAge[$1.key] ?? .distantPast) }) {
+                        let (_, list, st) = await FeedClient.fetch(fi, lat: next.lat, lon: next.lon, dist: FeedSource.maxDistanceNm, receiverURL: "")
+                        if st.ok { self.tileAge[next.key] = .now } else { wait = 5 }
+                        self.status["adsbfi"] = st
+                        self.ingest(list)
+                    }
+                } else {
+                    wait = 1
+                }
+                try? await Task.sleep(for: .seconds(max(0.1, wait - Date().timeIntervalSince(started))))
+            }
+        }
+    }
 
     static func pauseSeconds(for error: String) -> TimeInterval {
         if error.contains("401") || error.contains("403") { return 600 }
@@ -170,7 +239,8 @@ final class FeedStore {
         }
         let nowMs = now.timeIntervalSince1970 * 1000
         for (hex, a) in aircraft {
-            let limit = hex == selectedHex ? 300.0 : staleSeconds
+            // In a wide view each tile is refreshed once a sweep, so keep its aircraft until the next pass.
+            let limit = hex == selectedHex ? 300.0 : wide ? max(staleSeconds, tileSweep + 30) : staleSeconds
             if nowMs - a.ts > limit * 1000 {
                 aircraft[hex] = nil
                 trails[hex] = nil

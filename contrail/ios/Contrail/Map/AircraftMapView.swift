@@ -135,7 +135,7 @@ struct AircraftMapView: UIViewRepresentable {
             style.addLayer(glow)
 
             let icons = MLNSymbolStyleLayer(identifier: "ac-icon", source: ac)
-            Self.configure(icons, scale: [3: 0.42, 7: 0.62, 11: 0.85], light: light)
+            Self.configure(icons, scale: [2: 0.24, 5: 0.38, 7: 0.62, 11: 0.85], light: light)
             icons.iconColor = color
             style.addLayer(icons)
 
