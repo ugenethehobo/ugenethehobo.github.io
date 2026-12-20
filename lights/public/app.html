@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Lights" />
+    <title>Lights</title>
+    <meta name="description" content="Control your Hue lights from any browser." />
+    <style>
+      :root {
+        --bg: #f6f4f1;
+        --card: #ffffff;
+        --text: #1d1b19;
+        --muted: #6b655f;
+        --line: #e6e1da;
+        --accent: #e31837;
+        --gold: #ffb612;
+        --warn: #b45309;
+        --tile-off: #efebe6;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme='light']) {
+          --bg: #141217;
+          --card: #1e1b22;
+          --text: #f3f0ec;
+          --muted: #a59f98;
+          --line: #322d36;
+          --warn: #fbbf24;
+          --tile-off: #26222b;
+        }
+      }
+      :root[data-theme='dark'] {
+        --bg: #141217;
+        --card: #1e1b22;
+        --text: #f3f0ec;
+        --muted: #a59f98;
+        --line: #322d36;
+        --warn: #fbbf24;
+        --tile-off: #26222b;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+      main { max-width: 720px; margin: 0 auto; padding: 16px 16px 48px; }
+      header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0 16px; }
+      h1 { font-size: 28px; margin: 0; }
+      h2 { font-size: 19px; margin: 22px 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .muted { color: var(--muted); font-size: 14px; }
+      .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin-bottom: 12px; }
+      button, input, select { font: inherit; color: inherit; }
+      .btn { appearance: none; border: 1px solid var(--line); background: var(--card); border-radius: 12px; padding: 10px 14px; cursor: pointer; }
+      .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+      .btn.small { padding: 6px 10px; font-size: 14px; }
+      .row { display: flex; gap: 10px; flex-wrap: wrap; }
+      .row > .btn { flex: 1; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+      .tile { border-radius: 16px; padding: 12px; background: var(--tile-off); border: 1px solid var(--line); cursor: pointer; text-align: left; width: 100%; }
+      .tile .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .tile .st { font-size: 13px; color: var(--muted); }
+      .tile.unreach .st { color: var(--warn); }
+      .bulb { width: 36px; height: 36px; border-radius: 50%; margin-bottom: 8px; background: var(--line); }
+      .switch { position: relative; width: 52px; height: 32px; flex: none; }
+      .switch input { opacity: 0; width: 0; height: 0; }
+      .switch span { position: absolute; inset: 0; border-radius: 16px; background: var(--line); transition: background 0.15s; }
+      .switch span::after { content: ''; position: absolute; top: 3px; left: 3px; width: 26px; height: 26px; border-radius: 50%; background: #fff; transition: transform 0.15s; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+      .switch input:checked + span { background: #34c759; }
+      .switch input:checked + span::after { transform: translateX(20px); }
+      input[type='range'] { width: 100%; accent-color: var(--accent); }
+      .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 10px 0; }
+      .swatch { aspect-ratio: 1; border-radius: 50%; border: 1px solid var(--line); cursor: pointer; }
+      .banner { padding: 12px; border-radius: 12px; background: rgba(227, 24, 55, 0.12); margin-bottom: 12px; font-size: 14px; }
+      .banner.info { background: rgba(255, 182, 18, 0.16); }
+      dialog { border: none; border-radius: 20px; padding: 0; width: min(520px, calc(100% - 24px)); background: var(--card); color: var(--text); }
+      dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+      .sheet { padding: 18px; }
+      label.field { display: block; margin: 10px 0; }
+      label.field input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }
+      .chiefs { background: linear-gradient(90deg, rgba(227,24,55,.18), rgba(255,182,18,.12)); }
+      .hidden { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Lights</h1>
+        <button class="btn small hidden" id="signout">Sign out</button>
+      </header>
+
+      <section id="login" class="card hidden">
+        <p><b>Sign in</b></p>
+        <p class="muted">Use the household passcode, same as the iPhone app.</p>
+        <form id="loginForm">
+          <label class="field">Your name<input name="name" autocomplete="given-name" required /></label>
+          <label class="field">Household passcode<input name="passcode" type="password" autocomplete="current-password" required /></label>
+          <button class="btn primary" style="width: 100%">Sign in</button>
+        </form>
+        <p class="muted" id="loginError"></p>
+      </section>
+
+      <section id="home" class="hidden">
+        <div id="banners"></div>
+        <div class="card chiefs" id="chiefs"></div>
+        <div class="row" style="margin: 12px 0 4px">
+          <button class="btn" id="allOn">💡 All on</button>
+          <button class="btn" id="allOff">⏻ All off</button>
+        </div>
+        <div id="rooms"></div>
+        <p class="muted" id="updated"></p>
+      </section>
+    </main>
+
+    <dialog id="sheet"><div class="sheet" id="sheetBody"></div></dialog>
+
+    <script>
+      const $ = (s) => document.querySelector(s);
+      const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+      const SWATCHES = ['#e31837', '#ffb612', '#ff7a1a', '#ff4fa3', '#8a4dff', '#2f6bff', '#19c3b0', '#3ccf4e'];
+      const WHITES = [['Candle', 454], ['Warm', 366], ['Neutral', 250], ['Daylight', 175]];
+      let state = null;
+      let openTarget = null; // what the sheet is controlling
+      let busy = false;
+
+      async function api(path, method = 'GET', body) {
+        const res = await fetch(path, {
+          method,
+          headers: { 'Content-Type': 'application/json', 'X-Time-Zone': Intl.DateTimeFormat().resolvedOptions().timeZone },
+          body: body ? JSON.stringify(body) : undefined,
+          credentials: 'same-origin',
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          showLogin();
+          throw new Error(data.error || 'Sign in first');
+        }
+        if (!res.ok) {
+          if (data.state) render(data.state);
+          throw new Error(data.error || `Error ${res.status}`);
+        }
+        if (data.state) render(data.state);
+        return data;
+      }
+
+      function showLogin() {
+        $('#login').classList.remove('hidden');
+        $('#home').classList.add('hidden');
+        $('#signout').classList.add('hidden');
+      }
+
+      function flash(msg) {
+        $('#banners').innerHTML = msg ? `<div class="banner">${esc(msg)}</div>` + bannersFor(state) : bannersFor(state);
+      }
+
+      async function send(path, body, method = 'POST') {
+        busy = true;
+        try {
+          const r = await api(path, method, body);
+          if (r.offline?.length) flash(`Not reached (hub offline): ${r.offline.join(', ')}`);
+        } catch (e) {
+          flash(e.message);
+        } finally {
+          busy = false;
+        }
+      }
+
+      const pct = (bri) => Math.max(1, Math.round((bri / 254) * 100));
+      const status = (l) => (l.unpaired ? 'Needs pairing again' : !l.hubOnline ? 'Hub offline' : !l.reachable ? 'Not reachable' : l.on ? `${pct(l.bri)}%` : 'Off');
+
+      function groups(s) {
+        const out = [];
+        for (const r of s.rooms) {
+          const ls = s.lights.filter((l) => l.room === r);
+          if (ls.length) out.push({ room: r, lights: ls, isRoom: true });
+        }
+        const loose = s.lights.filter((l) => !l.room || !s.rooms.includes(l.room));
+        if (loose.length) out.push({ room: s.rooms.length ? 'Other lights' : 'Lights', lights: loose, isRoom: false });
+        return out;
+      }
+
+      function bannersFor(s) {
+        if (!s) return '';
+        let h = '';
+        if (!s.hubs.length) h += '<div class="banner info">No hub set up yet. See the setup page.</div>';
+        const off = s.hubs.filter((x) => !x.pending && !x.online);
+        if (off.length) h += `<div class="banner info">${esc(off.map((x) => x.name).join(', '))} offline. Check its power and Wi-Fi.</div>`;
+        for (const x of s.hubs.filter((x) => x.pending)) h += `<div class="banner info">${esc(x.id)} wants to join. <button class="btn small" data-approve="${esc(x.id)}">Approve</button></div>`;
+        return h;
+      }
+
+      function chiefsCard(c) {
+        const g = c.game;
+        let title = c.active ? 'Chiefs colours on' : 'Chiefs mode';
+        let sub = c.error || (g ? '' : 'No game this week');
+        if (g) {
+          if (g.score && (c.phase === 'live' || c.phase === 'final')) title = `${g.us.abbr} ${g.score.us} – ${g.score.opp} ${g.opp.abbr}`;
+          else title = g.home ? `${g.opp.abbr} at ${g.us.abbr}` : `${g.us.abbr} at ${g.opp.abbr}`;
+          if (!c.error) sub = c.phase === 'live' ? (c.recent[0]?.label || g.detail || 'Live') : c.phase === 'final' ? 'Final' : `Kickoff ${new Date(g.start).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`;
+        }
+        return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+            <div><div style="font-weight:600">🏈 ${esc(title)}</div><div class="muted">${esc(sub)}</div></div>
+            <label class="switch" title="Chiefs mode"><input type="checkbox" id="chiefsOn" ${c.settings.enabled ? 'checked' : ''}><span></span></label>
+          </div>
+          <div class="row" style="margin-top:12px">
+            ${c.active ? '<button class="btn small" id="gameOff">Lights back to normal</button>' : '<button class="btn small" id="gameOn">Chiefs colours now</button>'}
+            <button class="btn small" id="tdTest">Test touchdown</button>
+          </div>`;
+      }
+
+      function render(s) {
+        state = s;
+        $('#login').classList.add('hidden');
+        $('#home').classList.remove('hidden');
+        $('#signout').classList.remove('hidden');
+        $('#banners').innerHTML = bannersFor(s);
+        $('#chiefs').innerHTML = chiefsCard(s.chiefs);
+        if (!s.lights.length) {
+          $('#rooms').innerHTML = '<p class="muted">No lights yet. Pair them from the iPhone app.</p>';
+        } else {
+          $('#rooms').innerHTML = groups(s)
+            .map((g, gi) => {
+              const anyOn = g.lights.some((l) => l.on);
+              return `<h2><span${g.isRoom ? ` data-room="${esc(g.room)}" style="cursor:pointer"` : ''}>${esc(g.room)}${g.isRoom ? ' ›' : ''}</span>
+                  <label class="switch"><input type="checkbox" data-group="${gi}" ${anyOn ? 'checked' : ''}><span></span></label></h2>
+                <div class="grid">${g.lights
+                  .map((l) => {
+                    const lit = l.on && l.reachable;
+                    return `<button class="tile${l.reachable ? '' : ' unreach'}" data-light="${esc(l.id)}" style="${lit ? `background:${esc(l.hex)}2e` : ''}">
+                        <div class="bulb" style="${lit ? `background:${esc(l.hex)};box-shadow:0 0 14px ${esc(l.hex)}` : ''}"></div>
+                        <div class="name">${esc(l.name)}</div><div class="st">${esc(status(l))}</div></button>`;
+                  })
+                  .join('')}</div>`;
+            })
+            .join('');
+        }
+        $('#updated').textContent = `Updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}`;
+        if (openTarget && $('#sheet').open) refreshSheet();
+      }
+
+      // ---- the control sheet for one light or a room ----
+      function openSheet(target) {
+        openTarget = target;
+        refreshSheet(true);
+        $('#sheet').showModal();
+      }
+
+      function targetLights() {
+        if (!state || !openTarget) return [];
+        return openTarget.ids ? state.lights.filter((l) => openTarget.ids.includes(l.id)) : state.lights.filter((l) => l.room === openTarget.room);
+      }
+
+      function refreshSheet(first = false) {
+        const ls = targetLights();
+        if (!ls.length) return $('#sheet').close();
+        const anyOn = ls.some((l) => l.on);
+        const bri = Math.max(...ls.map((l) => l.bri));
+        const color = ls.some((l) => l.caps?.xy !== false);
+        const white = ls.some((l) => l.caps?.ct !== false);
+        const title = openTarget.ids ? ls[0].name : openTarget.room;
+        const slider = $('#briSlider');
+        if (!first && slider && document.activeElement === slider) return; // don't fight a drag
+        $('#sheetBody').innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+            <h2 style="margin:0">${esc(title)}</h2>
+            <label class="switch"><input type="checkbox" id="sheetPower" ${anyOn ? 'checked' : ''}><span></span></label>
+          </div>
+          <p class="muted">${openTarget.ids ? esc(status(ls[0])) : `${ls.length} lights`}</p>
+          <p style="margin:14px 0 4px">Brightness <span class="muted" id="briVal">${pct(bri)}%</span></p>
+          <input type="range" id="briSlider" min="1" max="254" value="${bri}">
+          ${color ? `<p style="margin:16px 0 0">Colour</p><div class="swatches">${SWATCHES.map((h) => `<button class="swatch" data-color="${h}" style="background:${h}" aria-label="${h}"></button>`).join('')}</div>
+            <label class="row" style="align-items:center">Any colour <input type="color" id="anyColor" value="#e31837"></label>` : ''}
+          ${white ? `<p style="margin:16px 0 8px">White</p><div class="row">${WHITES.map(([n, ct]) => `<button class="btn small" data-ct="${ct}">${n}</button>`).join('')}</div>` : ''}
+          <div class="row" style="margin-top:20px">
+            ${openTarget.ids ? '<button class="btn small" id="blink">Blink</button>' : ''}
+            <button class="btn small primary" id="sheetDone">Done</button>
+          </div>`;
+      }
+
+      const sheetTarget = () => (openTarget.ids ? { ids: openTarget.ids } : { room: openTarget.room });
+
+      document.addEventListener('click', (e) => {
+        const t = e.target.closest('button, [data-room], input');
+        if (!t) return;
+        if (t.dataset.approve) return send('/api/hub/approve', { id: t.dataset.approve });
+        if (t.dataset.light) return openSheet({ ids: [t.dataset.light] });
+        if (t.dataset.room) return openSheet({ room: t.dataset.room });
+        if (t.dataset.color) return send('/api/lights', { target: sheetTarget(), color: t.dataset.color });
+        if (t.dataset.ct) return send('/api/lights', { target: sheetTarget(), ct: Number(t.dataset.ct) });
+        switch (t.id) {
+          case 'allOn': return send('/api/lights', { target: { all: true }, on: true });
+          case 'allOff': return send('/api/lights', { target: { all: true }, on: false });
+          case 'gameOn': return send('/api/chiefs/mode', { on: true });
+          case 'gameOff': return send('/api/chiefs/mode', { on: false });
+          case 'tdTest': return send('/api/chiefs/test', { kind: 'td' });
+          case 'blink': return send('/api/light/identify', { id: openTarget.ids[0] });
+          case 'sheetDone': return $('#sheet').close();
+          case 'signout':
+            return fetch('/api/logout', { method: 'POST' }).then(showLogin);
+        }
+      });
+
+      document.addEventListener('change', (e) => {
+        const t = e.target;
+        if (t.dataset.group != null) {
+          const g = groups(state)[Number(t.dataset.group)];
+          return send('/api/lights', { target: g.isRoom ? { room: g.room } : { ids: g.lights.map((l) => l.id) }, on: t.checked });
+        }
+        if (t.id === 'sheetPower') return send('/api/lights', { target: sheetTarget(), on: t.checked });
+        if (t.id === 'briSlider') return send('/api/lights', { target: sheetTarget(), bri: Number(t.value) });
+        if (t.id === 'anyColor') return send('/api/lights', { target: sheetTarget(), color: t.value });
+        if (t.id === 'chiefsOn') return send('/api/chiefs', { enabled: t.checked }, 'PUT');
+      });
+
+      document.addEventListener('input', (e) => {
+        if (e.target.id === 'briSlider') $('#briVal').textContent = `${pct(Number(e.target.value))}%`;
+      });
+
+      $('#sheet').addEventListener('close', () => (openTarget = null));
+
+      $('#loginForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const f = new FormData(e.target);
+        $('#loginError').textContent = '';
+        try {
+          const hello = await (await fetch('/api/hello')).json();
+          const path = hello.needsSetup ? '/api/setup' : '/api/login';
+          const res = await fetch(path, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Time-Zone': Intl.DateTimeFormat().resolvedOptions().timeZone },
+            body: JSON.stringify({ name: f.get('name'), passcode: f.get('passcode') }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Sign-in failed');
+          await refresh();
+        } catch (err) {
+          $('#loginError').textContent = err.message;
+        }
+      });
+
+      async function refresh() {
+        if (busy || document.hidden) return;
+        try {
+          await api('/api/state');
+        } catch {}
+      }
+
+      refresh();
+      setInterval(refresh, 4000);
+      document.addEventListener('visibilitychange', refresh);
+    </script>
+  </body>
+</html>
