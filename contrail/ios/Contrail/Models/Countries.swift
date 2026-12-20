@@ -206,6 +206,12 @@ enum Countries {
         return nil
     }
 
+    /// Flag emoji and a space for an aircraft hex, or "" when the country is unknown. For labels.
+    static func flagPrefix(_ hex: String?) -> String {
+        guard let hex, let b = of(hex) else { return "" }
+        return flag(b.code) + " "
+    }
+
     /// The flag as an emoji (regional indicator letters), which iOS draws in colour.
     static func flag(_ code: String) -> String {
         String(String.UnicodeScalarView(code.uppercased().unicodeScalars.compactMap { UnicodeScalar(127397 + $0.value) }))

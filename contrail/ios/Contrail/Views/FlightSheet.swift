@@ -44,6 +44,10 @@ struct FlightSheet: View {
                 Text(a.title).font(.system(size: 24, weight: .semibold, design: .monospaced))
                 Text([Format.airline(a.flight) ?? a.owner, a.desc ?? a.type, a.reg].compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: 13)).foregroundStyle(Theme.muted).lineLimit(1)
+                if let c = Countries.of(a.hex) {
+                    Text("\(Countries.flag(c.code)) Registered in \(c.name)")
+                        .font(.system(size: 13)).foregroundStyle(Theme.muted).lineLimit(1)
+                }
             }
             Spacer()
             badge(a)

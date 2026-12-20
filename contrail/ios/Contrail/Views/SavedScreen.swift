@@ -85,7 +85,7 @@ struct SavedScreen: View {
             GlowDot(color: w.st.phase == .air ? Theme.green : w.st.phase == .ground ? Theme.amber : Theme.faint, size: 8)
             Button { open(w) } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(w.label).font(.system(size: 15, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.text)
+                    Text(Countries.flagPrefix(w.hex) + w.label).font(.system(size: 15, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.text)
                     Text(WatchStore.status(w)).font(.system(size: 12)).foregroundStyle(Theme.muted)
                     if !w.subtitle.isEmpty {
                         Text(w.subtitle).font(.system(size: 11)).foregroundStyle(Theme.faint).lineLimit(1)

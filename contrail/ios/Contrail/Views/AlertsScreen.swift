@@ -48,7 +48,7 @@ struct AlertsScreen: View {
                 .background(Theme.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
                 .shadow(color: Theme.red.opacity(0.6), radius: 8)
             VStack(alignment: .leading, spacing: 2) {
-                Text(a.title).font(.system(size: 15, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.text)
+                Text(Countries.flagPrefix(a.hex) + a.title).font(.system(size: 15, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.text)
                 Text([EmergencyWatch.meaning(a.squawk), a.type].compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: 12)).foregroundStyle(Theme.muted)
             }

@@ -51,9 +51,23 @@ Hosted on Vercel at **https://contrail-ruddy.vercel.app** (project `contrail`, R
 Each aircraft is drawn with a silhouette that matches its type, to scale: narrow-body, wide-body and
 four-engine jets, rear-engine jets, business jets, twin and four-engine turboprops, low and high-wing singles,
 helicopters, fighters, drones, gliders, balloons and ground vehicles. The type comes from the ICAO type code
-(A320, B77W, C172…), or the ADS-B category when there isn't one. Military aircraft get a thin amber outline.
+(A320, B77W, C172…), or the ADS-B category when there isn't one. Military aircraft get amber corner brackets, which become a small
+amber ring when zoomed out.
 The shapes and the type table are generated for both apps by `tools/make_icons.py`; edit that file and run
 `python3 contrail/tools/make_icons.py` to change them.
+
+### Country flags
+
+Each aircraft shows the flag of its country of registration from zoom 6.5 in, worked out from its ICAO 24-bit
+address block (no lookup needed). Flags hide where they would overlap, so busy airports stay readable. The
+flight card, search results and saved and alert lists show the flag too.
+
+- The address blocks are generated for both apps by `tools/make_countries.py` (`js/countries.js` and
+  `ios/Contrail/Models/Countries.swift`).
+- The web flag images come from [flag-icons](https://github.com/lipis/flag-icons) (MIT licence), packed into
+  `img/flags.png` by `tools/make_flags.cjs`: run `npm pack flag-icons`, unpack it, then
+  `node contrail/tools/make_flags.cjs <unpacked>/package/flags/4x3`.
+- The iOS app draws flag emoji, so it needs no images.
 
 ### Saved aircraft and flights
 

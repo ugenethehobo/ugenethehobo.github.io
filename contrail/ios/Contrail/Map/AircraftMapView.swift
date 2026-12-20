@@ -77,6 +77,7 @@ struct AircraftMapView: UIViewRepresentable {
         private var timer: Timer?
         private var labels: [String: TagLabel] = [:]
         private var styleReady = false
+        private var flagsAdded = Set<String>()   // flag images already given to the current style
 
         init(store: FeedStore) { self.store = store }
 
@@ -98,6 +99,7 @@ struct AircraftMapView: UIViewRepresentable {
         }
 
         private func setUpLayers(_ style: MLNStyle) {
+            flagsAdded = []
             for shape in PlaneShape.allCases { style.setImage(PlaneIcons.image(for: shape), forName: shape.imageName) }
 
             let trails = MLNShapeSource(identifier: "trails", shape: nil, options: nil)
@@ -134,10 +136,50 @@ struct AircraftMapView: UIViewRepresentable {
             glow.circleOpacity = NSExpression(forConstantValue: light ? 0.35 : 0.5)
             style.addLayer(glow)
 
+            // Military: amber corner brackets around the aircraft, a small amber ring when zoomed out.
+            let amber = UIColor(hex: 0xFFB020)
+            let ring = MLNCircleStyleLayer(identifier: "mil-ring", source: ac)
+            ring.predicate = NSPredicate(format: "mil == YES")
+            ring.maximumZoomLevel = 6
+            ring.circleRadius = Self.zoomCurve([2: 4.5, 6: 7])
+            ring.circleColor = NSExpression(forConstantValue: UIColor.clear)
+            ring.circleStrokeColor = NSExpression(forConstantValue: amber)
+            ring.circleStrokeWidth = NSExpression(forConstantValue: 1.4)
+            ring.circleStrokeOpacity = NSExpression(forConstantValue: 0.9)
+            style.addLayer(ring)
+
+            style.setImage(Self.bracketImage(), forName: "mil-brackets")
+            let brackets = MLNSymbolStyleLayer(identifier: "mil-brackets", source: ac)
+            brackets.predicate = NSPredicate(format: "mil == YES")
+            brackets.minimumZoomLevel = 6
+            brackets.iconImageName = NSExpression(forConstantValue: "mil-brackets")
+            brackets.iconColor = NSExpression(forConstantValue: amber)
+            brackets.iconOpacity = NSExpression(forConstantValue: 0.9)
+            brackets.iconRotationAlignment = NSExpression(forConstantValue: "viewport")
+            brackets.iconAllowsOverlap = NSExpression(forConstantValue: true)
+            brackets.iconIgnoresPlacement = NSExpression(forConstantValue: true)
+            brackets.iconScale = Self.zoomCurve(Self.iconScale, times: 1.3, byShape: true)
+            style.addLayer(brackets)
+
             let icons = MLNSymbolStyleLayer(identifier: "ac-icon", source: ac)
-            Self.configure(icons, scale: [2: 0.2, 5: 0.3, 7: 0.5, 11: 0.7], light: light)
+            Self.configure(icons, scale: Self.iconScale, light: light)
             icons.iconColor = color
             style.addLayer(icons)
+
+            // Country of registration: a small flag at the aircraft's upper left. Flags hide where they would overlap.
+            let flags = MLNSymbolStyleLayer(identifier: "ac-flag", source: ac)
+            flags.predicate = NSPredicate(format: "cc != nil")
+            flags.minimumZoomLevel = 6.5
+            flags.iconImageName = NSExpression(format: "mgl_join({'flag-', cc})")
+            flags.iconAnchor = NSExpression(forConstantValue: "bottom-right")
+            flags.iconRotationAlignment = NSExpression(forConstantValue: "viewport")
+            flags.iconScale = Self.zoomCurve([6.5: 0.75, 9: 0.9, 12: 1])
+            flags.iconOffset = NSExpression(forConstantValue: NSValue(cgVector: CGVector(dx: -9, dy: -8)))
+            flags.iconAllowsOverlap = NSExpression(forConstantValue: false)
+            flags.iconIgnoresPlacement = NSExpression(forConstantValue: false)
+            flags.iconPadding = NSExpression(forConstantValue: 2)
+            flags.symbolSortKey = NSExpression(format: "-z")
+            style.addLayer(flags)
 
             let selGlow = MLNCircleStyleLayer(identifier: "ac-sel-glow", source: sel)
             selGlow.circleRadius = Self.zoomCurve([3: 14, 8: 24, 12: 34])
@@ -160,6 +202,49 @@ struct AircraftMapView: UIViewRepresentable {
             Dictionary(uniqueKeysWithValues: Theme.altitudeStops.map { (NSNumber(value: $0.0), UIColor(hex: $0.1)) })
         }
 
+        private static let iconScale: [Double: Double] = [2: 0.2, 5: 0.3, 7: 0.5, 11: 0.7]
+
+        /// A zoom curve whose stops are multiplied by `times` and, with byShape, by each feature's `ext` (how much
+        /// of the icon box its silhouette fills), so the brackets hug small and large aircraft alike.
+        private static func zoomCurve(_ stops: [Double: Double], times: Double, byShape: Bool) -> NSExpression {
+            let s = Dictionary(uniqueKeysWithValues: stops.map { (k, v) -> (NSNumber, NSExpression) in
+                let n = NSNumber(value: v * times)
+                return (NSNumber(value: k), byShape ? NSExpression(format: "ext * %@", n) : NSExpression(forConstantValue: n))
+            })
+            return NSExpression(format: "mgl_interpolate:withCurveType:parameters:stops:($zoomLevel, 'linear', nil, %@)", s)
+        }
+
+        /// Four corner brackets in a 40-point box, the same box the aircraft icons use. Drawn white, tinted by the layer.
+        private static func bracketImage() -> UIImage {
+            let size: CGFloat = 40, arm: CGFloat = 9, w: CGFloat = 2.6, inset: CGFloat = w / 2
+            let img = UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { ctx in
+                let p = UIBezierPath()
+                let lo = inset, hi = size - inset
+                p.move(to: CGPoint(x: lo, y: lo + arm)); p.addLine(to: CGPoint(x: lo, y: lo)); p.addLine(to: CGPoint(x: lo + arm, y: lo))
+                p.move(to: CGPoint(x: hi - arm, y: lo)); p.addLine(to: CGPoint(x: hi, y: lo)); p.addLine(to: CGPoint(x: hi, y: lo + arm))
+                p.move(to: CGPoint(x: hi, y: hi - arm)); p.addLine(to: CGPoint(x: hi, y: hi)); p.addLine(to: CGPoint(x: hi - arm, y: hi))
+                p.move(to: CGPoint(x: lo + arm, y: hi)); p.addLine(to: CGPoint(x: lo, y: hi)); p.addLine(to: CGPoint(x: lo, y: hi - arm))
+                p.lineWidth = w
+                p.lineCapStyle = .round
+                p.lineJoinStyle = .round
+                UIColor.white.setStroke()
+                p.stroke()
+            }
+            return img.withRenderingMode(.alwaysTemplate)
+        }
+
+        /// A country flag emoji drawn into an image with a soft shadow so it reads on any basemap.
+        private static func flagImage(_ code: String) -> UIImage {
+            let text = Countries.flag(code) as NSString
+            let font = UIFont.systemFont(ofSize: 15)
+            let size = text.size(withAttributes: [.font: font])
+            let pad: CGFloat = 2
+            return UIGraphicsImageRenderer(size: CGSize(width: size.width + pad * 2, height: size.height + pad * 2)).image { ctx in
+                ctx.cgContext.setShadow(offset: .zero, blur: 2, color: UIColor.black.withAlphaComponent(0.6).cgColor)
+                text.draw(at: CGPoint(x: pad, y: pad), withAttributes: [.font: font])
+            }
+        }
+
         private static func zoomCurve(_ stops: [Double: Double]) -> NSExpression {
             let s = Dictionary(uniqueKeysWithValues: stops.map { (NSNumber(value: $0.key), NSNumber(value: $0.value)) })
             return NSExpression(format: "mgl_interpolate:withCurveType:parameters:stops:($zoomLevel, 'linear', nil, %@)", s)
@@ -172,11 +257,8 @@ struct AircraftMapView: UIViewRepresentable {
             l.iconAllowsOverlap = NSExpression(forConstantValue: true)
             l.iconIgnoresPlacement = NSExpression(forConstantValue: true)
             l.iconScale = zoomCurve(scale)
-            // Military aircraft get a thin amber outline: easy to spot once you know it, without shouting.
-            let amber = UIColor(hex: 0xFFB020, alpha: light ? 0.95 : 0.85)
-            let dark = UIColor(hex: 0x060B17, alpha: light ? 0.95 : 0.7)
-            l.iconHaloColor = NSExpression(format: "TERNARY(mil == YES, %@, %@)", amber, dark)
-            l.iconHaloWidth = NSExpression(format: "TERNARY(mil == YES, 1.4, %@)", NSNumber(value: light ? 1.6 : 1))
+            l.iconHaloColor = NSExpression(forConstantValue: UIColor(hex: 0x060B17, alpha: light ? 0.95 : 0.7))
+            l.iconHaloWidth = NSExpression(forConstantValue: light ? 1.6 : 1)
         }
 
         func applyWeather() {
@@ -215,10 +297,17 @@ struct AircraftMapView: UIViewRepresentable {
                 let p = a.predicted(at: now)
                 let f = MLNPointFeature()
                 f.coordinate = p
-                f.attributes = [
-                    "hex": a.hex, "icon": PlaneShape.for(a).imageName, "mil": a.military, "track": a.track ?? 0,
-                    "alt": a.ground ? 0 : (a.alt ?? 0), "emg": a.isEmergency,
+                let shape = PlaneShape.for(a)
+                var attrs: [String: Any] = [
+                    "hex": a.hex, "icon": shape.imageName, "ext": PlaneShape.extent[shape] ?? 0.8, "mil": a.military,
+                    "track": a.track ?? 0, "alt": a.ground ? 0 : (a.alt ?? 0), "emg": a.isEmergency,
+                    "z": a.isEmergency ? 2 : Double(a.alt ?? 0) / 100_000,
                 ]
+                if let c = Countries.of(a.hex) {
+                    attrs["cc"] = c.code
+                    if flagsAdded.insert(c.code).inserted { style.setImage(Self.flagImage(c.code), forName: "flag-\(c.code)") }
+                }
+                f.attributes = attrs
                 if sel { selFeats.append(f) } else { feats.append(f) }
                 if sel || store.allTrails, let pts = store.trails[a.hex], !pts.isEmpty {
                     var prev = pts[0]
