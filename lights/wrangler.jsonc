@@ -16,5 +16,8 @@
     "bindings": [{ "name": "HOME", "class_name": "Home" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Home"] }],
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  // Keep variables set in the Cloudflare dashboard (like HOUSEHOLD_PASSCODE)
+  // when GitHub pushes redeploy.
+  "keep_vars": true
 }

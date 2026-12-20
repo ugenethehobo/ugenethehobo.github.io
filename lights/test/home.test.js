@@ -390,3 +390,14 @@ test('a two-point conversion is not a safety', async () => {
   assert.equal(scoreKind('opp', 2, true), null);
   assert.equal(scoreKind('us', 8, false), 'td');
 });
+
+test('a passcode set in Cloudflare wins, ignoring stray spaces', async () => {
+  const { Auth } = await import('../server/auth.js');
+  const auth = new Auth({ data: { secret: 'x'.repeat(64), passcode: 'oldpasscode' }, passcode: ' Chiefs123 ' });
+  assert.equal(auth.source, 'cloudflare');
+  assert.ok(auth.login('Chiefs123', 'Noah', 'ip1').token);
+  assert.ok(auth.login('Chiefs123 ', 'Noah', 'ip1').token);
+  assert.throws(() => auth.login('oldpasscode', 'Noah', 'ip1'), /not right/);
+  assert.throws(() => auth.login('chiefs123', 'Noah', 'ip1'), /not right/);
+  assert.equal(new Auth({ data: { secret: 'y'.repeat(64), passcode: 'abcdef' } }).source, 'saved');
+});

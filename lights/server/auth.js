@@ -16,12 +16,18 @@ export class Auth {
   constructor({ data = {}, save = () => {}, passcode = null, secure = false } = {}) {
     this.persist = save;
     this.secret = data.secret || crypto.randomBytes(32).toString('hex');
-    this.fixed = passcode || null;
+    // Spaces at either end are almost always a typing or pasting slip.
+    this.fixed = String(passcode || '').trim() || null;
     this.passcode = this.fixed || data.passcode || null;
     this.secure = secure;
     this.attempts = new Map(); // ip -> [timestamps]
     this.failures = []; // all failed tries, to slow down attacks from many IPs
     if (!data.secret) this.#save();
+  }
+
+  // Where the passcode comes from, for the sign-in page (never the passcode).
+  get source() {
+    return this.fixed ? 'cloudflare' : this.passcode ? 'saved' : 'none';
   }
 
   get needsSetup() {
@@ -60,7 +66,7 @@ export class Auth {
     this.failures = this.failures.filter((t) => now - t < 60 * 60 * 1000);
     if (mine.length >= 10) throw err('Too many tries. Wait a few minutes.', 429);
     if (this.failures.length >= 50) throw err('Too many wrong passcodes recently. Try again in an hour.', 429);
-    const a = Buffer.from(String(passcode || ''));
+    const a = Buffer.from(String(passcode || '').trim());
     const b = Buffer.from(this.passcode);
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
       mine.push(now);

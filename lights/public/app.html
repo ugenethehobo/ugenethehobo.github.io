@@ -88,7 +88,7 @@
 
       <section id="login" class="card hidden">
         <p><b>Sign in</b></p>
-        <p class="muted">Use the household passcode, same as the iPhone app.</p>
+        <p class="muted" id="loginHint">Use the household passcode, same as the iPhone app.</p>
         <form id="loginForm">
           <label class="field">Your name<input name="name" autocomplete="given-name" required /></label>
           <label class="field">Household passcode<input name="passcode" type="password" autocomplete="current-password" required /></label>
@@ -329,6 +329,8 @@
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Sign-in failed');
+          const check = await fetch('/api/state', { credentials: 'same-origin' });
+          if (check.status === 401) throw new Error('Signed in, but this browser didn’t keep the sign-in. Turn off Private Browsing (or allow cookies for this site) and try again.');
           await refresh();
         } catch (err) {
           $('#loginError').textContent = err.message;
@@ -342,6 +344,17 @@
         } catch {}
       }
 
+      fetch('/api/hello')
+        .then((r) => r.json())
+        .then((h) => {
+          const hint = {
+            cloudflare: 'This server uses the passcode set in Cloudflare (HOUSEHOLD_PASSCODE). Capitals count, so check whether the first letter got capitalized when you typed it there.',
+            saved: 'Use the household passcode, the one chosen the first time someone signed in to the Lights app. It’s separate from the thermostat’s.',
+            none: 'No passcode is set yet: the passcode you enter now becomes the household passcode.',
+          }[h.passcodeSource];
+          if (hint) $('#loginHint').textContent = hint;
+        })
+        .catch(() => {});
       refresh();
       setInterval(refresh, 4000);
       document.addEventListener('visibilitychange', refresh);

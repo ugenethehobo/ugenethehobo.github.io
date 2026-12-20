@@ -23,7 +23,7 @@ export function createApi({ home, auth }) {
     const key = `${request.method} ${url.pathname}`;
 
     if (key === 'GET /api/hello') {
-      return json(200, { app: 'home-lights', needsSetup: auth.needsSetup, me: auth.user(request)?.name || null });
+      return json(200, { app: 'home-lights', needsSetup: auth.needsSetup, passcodeSource: auth.source, me: auth.user(request)?.name || null });
     }
     if (key === 'POST /api/setup' || key === 'POST /api/login') {
       const body = await readJson(request);
