@@ -23,7 +23,7 @@ export default async function handler(req, res) {
   const rLon = Math.round(lon / step) * step;
 
   const data = await fetchAll({
-    lat: +rLat.toFixed(3), lon: +rLon.toFixed(3), dist: dist + step * 60, ids, headers: UA,
+    lat: +rLat.toFixed(3), lon: +rLon.toFixed(3), dist: dist + step * 60, ids, headers: UA, timeout: 3500,
     openskyClientId: process.env.OPENSKY_CLIENT_ID, openskyClientSecret: process.env.OPENSKY_CLIENT_SECRET,
   });
   sendJson(res, 200, { ...data, query: { lat: rLat, lon: rLon, dist } }, 3);

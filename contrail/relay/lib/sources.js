@@ -72,7 +72,7 @@ async function openskyAuth(opts) {
 
 async function fetchOne(src, lat, lon, dist, opts) {
   if (src.kind === 'readsb') {
-    const j = await getJson(src.url(lat, lon, dist), { headers: opts.headers });
+    const j = await getJson(src.url(lat, lon, dist), { headers: opts.headers, timeout: opts.timeout });
     const now = Number(j.now) || Date.now();
     const list = j.ac || j.aircraft || [];
     return list.map((a) => fromReadsb(a, now, src.id)).filter(Boolean);
@@ -81,13 +81,13 @@ async function fetchOne(src, lat, lon, dist, opts) {
     const b = bbox(lat, lon, dist);
     const q = `lamin=${b.latMin.toFixed(3)}&lomin=${b.lonMin.toFixed(3)}&lamax=${b.latMax.toFixed(3)}&lomax=${b.lonMax.toFixed(3)}&extended=1`;
     const auth = await openskyAuth(opts);
-    const j = await getJson(`https://opensky-network.org/api/states/all?${q}`, { headers: { ...opts.headers, ...auth } });
+    const j = await getJson(`https://opensky-network.org/api/states/all?${q}`, { headers: { ...opts.headers, ...auth }, timeout: opts.timeout });
     return (j.states || []).map((s) => fromOpenSky(s, src.id)).filter(Boolean);
   }
   if (src.kind === 'ogn') {
     const b = bbox(lat, lon, dist);
     const url = `https://live.glidernet.org/lxml.php?a=0&b=${b.latMax.toFixed(4)}&c=${b.latMin.toFixed(4)}&d=${b.lonMax.toFixed(4)}&e=${b.lonMin.toFixed(4)}`;
-    const res = await fetch(url, { headers: opts.headers, signal: withTimeout(6000) });
+    const res = await fetch(url, { headers: opts.headers, signal: withTimeout(opts.timeout || 6000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const xml = await res.text();
     const now = Date.now();
@@ -101,18 +101,41 @@ async function fetchOne(src, lat, lon, dist, opts) {
   throw new Error('Unknown source kind');
 }
 
+// A source that keeps failing is paused for a while, so one dead network never slows every refresh.
+// Refused (401/403) sources rest longest; timeouts a few minutes; other errors briefly.
+const paused = new Map(); // id -> { until, error }
+
+export function pauseFor(error) {
+  if (/HTTP (401|403)/.test(error)) return 10 * 60000;
+  if (/HTTP 429/.test(error)) return 60000;
+  if (/timeout|aborted/i.test(error)) return 3 * 60000;
+  return 20000;
+}
+
+export function resetPauses() {
+  paused.clear();
+}
+
 // Fetch every requested source in parallel. A failing source never fails the whole call.
 export async function fetchAll({ lat, lon, dist, ids = SOURCE_IDS, ...opts }) {
   dist = Math.max(1, Math.min(MAX_DIST_NM, dist));
   const picked = SOURCES.filter((s) => ids.includes(s.id) && (!opts.only || opts.only.includes(s.kind)));
+  const now = Date.now();
   const results = await Promise.all(
     picked.map(async (src) => {
+      const p = paused.get(src.id);
+      if (p && p.until > now) {
+        return { src, list: [], status: { ok: false, count: 0, ms: 0, paused: true, error: p.error, retryIn: Math.round((p.until - now) / 1000) } };
+      }
       const t0 = Date.now();
       try {
         const list = await fetchOne(src, lat, lon, dist, opts);
+        paused.delete(src.id);
         return { src, list, status: { ok: true, count: list.length, ms: Date.now() - t0 } };
       } catch (e) {
-        return { src, list: [], status: { ok: false, count: 0, ms: Date.now() - t0, error: String(e && e.message ? e.message : e) } };
+        const error = String(e && e.message ? e.message : e);
+        paused.set(src.id, { until: Date.now() + pauseFor(error), error });
+        return { src, list: [], status: { ok: false, count: 0, ms: Date.now() - t0, error } };
       }
     }),
   );

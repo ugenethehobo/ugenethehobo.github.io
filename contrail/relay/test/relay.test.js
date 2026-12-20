@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fromReadsb, fromOpenSky, fromOgn, mergeAircraft } from '../lib/normalize.js';
-import { fetchAll, bbox } from '../lib/sources.js';
+import { fetchAll, bbox, resetPauses, pauseFor } from '../lib/sources.js';
+import { parseTrace } from '../lib/trace.js';
 import aircraftHandler from '../api/aircraft.js';
 
 const readsb = { hex: 'A3F2C1', flight: 'UAL837  ', r: 'N29981', t: 'B789', alt_baro: 14250, gs: 382, track: 64, baro_rate: 2400, squawk: '3346', category: 'A5', dbFlags: 0, lat: 37.7, lon: -122.3, seen_pos: 1.5, type: 'adsb_icao' };
@@ -70,9 +71,41 @@ test('fetchAll tolerates a failing source', async () => {
     assert.equal(r.sources.adsblol.ok, true);
     assert.equal(r.sources.adsbfi.ok, false);
     assert.equal(r.sources.ogn.ok, false);
+    // A failed source is skipped (paused) on the next call instead of being asked again.
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; return new Response(JSON.stringify({ now: Date.now(), ac: [] }), { status: 200 }); };
+    const r2 = await fetchAll({ lat: 37.6, lon: -122.4, dist: 50, ids: ['adsblol', 'adsbfi'] });
+    assert.equal(r2.sources.adsbfi.paused, true);
+    assert.equal(calls, 1);
   } finally {
     globalThis.fetch = realFetch;
+    resetPauses();
   }
+});
+
+test('pause lengths', () => {
+  assert.equal(pauseFor('HTTP 403'), 600000);
+  assert.equal(pauseFor('The operation was aborted due to timeout'), 180000);
+  assert.equal(pauseFor('HTTP 503'), 20000);
+});
+
+test('trace keeps only the current leg', () => {
+  const t = {
+    timestamp: 1000,
+    trace: [
+      [0, 50, 8, 30000, 400, 90, 0],
+      [100, 50.1, 8.1, 'ground', 0, 0, 0],
+      [4000, 50.1, 8.1, 'ground', 5, 0, 0],
+      [4010, 50.1, 8.1, 'ground', 20, 0, 0],
+      [4060, 50.12, 8.12, 1500, 160, 90, 0],
+      [4300, 50.3, 8.6, 12000, 300, 90, 0],
+    ],
+  };
+  const pts = parseTrace(t);
+  assert.equal(pts.length, 3);
+  assert.deepEqual(pts[0], [8.1, 50.1, 0, 5010000]);
+  assert.equal(pts[2][2], 12000);
+  assert.deepEqual(parseTrace({}), []);
 });
 
 test('aircraft handler answers with CORS and cache headers', async () => {
