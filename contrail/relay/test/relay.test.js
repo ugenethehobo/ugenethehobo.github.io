@@ -156,3 +156,53 @@ test('emergencies merge the three squawk lists and drop stale codes', async () =
     globalThis.fetch = realFetch;
   }
 });
+
+test('lookup keeps exact matches and rejects bad input', async () => {
+  const { lookupLive, normalizeQuery } = await import('../lib/lookup.js');
+  assert.equal(normalizeQuery('hex', 'A1B2C3'), 'a1b2c3');
+  assert.equal(normalizeQuery('hex', 'xyz'), null);
+  assert.equal(normalizeQuery('callsign', 'ual 837'), 'UAL837');
+  const realFetch = globalThis.fetch;
+  let url = '';
+  globalThis.fetch = async (u) => { url = u; return new Response(JSON.stringify({ now: 1700000000000, ac: [
+    { hex: 'a1b2c3', flight: 'UAL837  ', lat: 1, lon: 2, alt_baro: 30000 },
+    { hex: 'a1b2c4', flight: 'UAL8370 ', lat: 1, lon: 2, alt_baro: 30000 },
+  ] }), { status: 200 }); };
+  try {
+    const list = await lookupLive('callsign', 'UAL837');
+    assert.match(url, /opendata\.adsb\.fi\/api\/v2\/callsign\/UAL837$/);
+    assert.deepEqual(list.map((a) => a.hex), ['a1b2c3']);
+    await assert.rejects(lookupLive('hex', 'nope'), /invalid/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('saved item: take-off, landing and probable landing after lost signal', async () => {
+  const { observe, kindsFor } = await import('../../js/watch.js');
+  assert.deepEqual(kindsFor('N29981'), ['flight', 'reg']);
+  assert.deepEqual(kindsFor('G-EUPT'), ['reg']);
+  assert.ok(kindsFor('a31a73').includes('hex'));
+  const t = 1e12;
+  let r = observe(undefined, { hex: 'a', ground: true, alt: 0 }, t);
+  assert.equal(r.event, null); // baseline only
+  r = observe(r.st, { hex: 'a', ground: false, alt: 1200, vrate: 1500 }, t + 60e3);
+  assert.equal(r.event.type, 'takeoff');
+  r = observe(r.st, { hex: 'a', ground: false, alt: 35000 }, t + 1e6);
+  r = observe(r.st, null, t + 1e6 + 60e3);
+  assert.equal(r.st.phase, 'air'); // short gap: wait
+  r = observe(r.st, null, t + 2e6);
+  assert.equal(r.st.phase, 'offline');
+  assert.equal(r.event, null); // lost at cruise: no landing claimed
+  r = observe(r.st, { hex: 'a', alt: 1800, vrate: -900 }, t + 9e6);
+  assert.equal(r.event, null); // appeared mid-descent: not a take-off
+  r = observe(r.st, null, t + 9e6 + 6 * 60e3);
+  assert.equal(r.event.type, 'landed');
+  assert.equal(r.event.probable, true);
+  r = observe(r.st, { hex: 'a', alt: 1500, vrate: 1200 }, t + 2e7);
+  assert.equal(r.event.type, 'takeoff');
+  assert.equal(r.event.probable, true);
+  r = observe(r.st, { hex: 'a', ground: true, alt: 0 }, t + 3e7);
+  assert.equal(r.event.type, 'landed');
+  assert.equal(r.event.probable, false);
+});

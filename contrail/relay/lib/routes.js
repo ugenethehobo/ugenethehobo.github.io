@@ -12,6 +12,8 @@ export function parseAdsbdb(j) {
   const airports = [toAirport(r.origin), toAirport(r.destination)];
   return {
     callsign: r.callsign || null,
+    icao: r.callsign_icao || r.callsign || null,
+    iata: r.callsign_iata || null,
     airline: r.airline ? r.airline.name : null,
     route: airports.map((a) => a.iata || a.icao).join('-'),
     airports,

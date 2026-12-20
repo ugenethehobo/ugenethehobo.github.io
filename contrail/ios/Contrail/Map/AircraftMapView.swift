@@ -135,7 +135,7 @@ struct AircraftMapView: UIViewRepresentable {
             style.addLayer(glow)
 
             let icons = MLNSymbolStyleLayer(identifier: "ac-icon", source: ac)
-            Self.configure(icons, scale: [2: 0.24, 5: 0.38, 7: 0.62, 11: 0.85], light: light)
+            Self.configure(icons, scale: [2: 0.2, 5: 0.3, 7: 0.5, 11: 0.7], light: light)
             icons.iconColor = color
             style.addLayer(icons)
 
@@ -147,7 +147,7 @@ struct AircraftMapView: UIViewRepresentable {
             style.addLayer(selGlow)
 
             let selIcon = MLNSymbolStyleLayer(identifier: "ac-sel-icon", source: sel)
-            Self.configure(selIcon, scale: [3: 0.62, 7: 0.85, 11: 1.1], light: light)
+            Self.configure(selIcon, scale: [3: 0.5, 7: 0.68, 11: 0.88], light: light)
             selIcon.iconColor = NSExpression(format: "TERNARY(emg == YES, %@, %@)", UIColor(hex: 0xFF5D5D), UIColor(hex: 0x7FE3FF))
             style.addLayer(selIcon)
 
@@ -172,8 +172,11 @@ struct AircraftMapView: UIViewRepresentable {
             l.iconAllowsOverlap = NSExpression(forConstantValue: true)
             l.iconIgnoresPlacement = NSExpression(forConstantValue: true)
             l.iconScale = zoomCurve(scale)
-            l.iconHaloColor = NSExpression(forConstantValue: UIColor(hex: 0x060B17, alpha: light ? 0.95 : 0.7))
-            l.iconHaloWidth = NSExpression(forConstantValue: light ? 1.6 : 1)
+            // Military aircraft get a thin amber outline: easy to spot once you know it, without shouting.
+            let amber = UIColor(hex: 0xFFB020, alpha: light ? 0.95 : 0.85)
+            let dark = UIColor(hex: 0x060B17, alpha: light ? 0.95 : 0.7)
+            l.iconHaloColor = NSExpression(format: "TERNARY(mil == YES, %@, %@)", amber, dark)
+            l.iconHaloWidth = NSExpression(format: "TERNARY(mil == YES, 1.4, %@)", NSNumber(value: light ? 1.6 : 1))
         }
 
         func applyWeather() {
@@ -213,7 +216,7 @@ struct AircraftMapView: UIViewRepresentable {
                 let f = MLNPointFeature()
                 f.coordinate = p
                 f.attributes = [
-                    "hex": a.hex, "icon": PlaneShape.for(a).imageName, "track": a.track ?? 0,
+                    "hex": a.hex, "icon": PlaneShape.for(a).imageName, "mil": a.military, "track": a.track ?? 0,
                     "alt": a.ground ? 0 : (a.alt ?? 0), "emg": a.isEmergency,
                 ]
                 if sel { selFeats.append(f) } else { feats.append(f) }

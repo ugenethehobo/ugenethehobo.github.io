@@ -4,6 +4,7 @@ import { BASEMAPS, basemapById, styleFor, isLight, weatherTiles } from './basema
 import { addAircraftImages, shapeFor } from './icons.js';
 import { ALT_STOPS, fmt, airlineFor, isAirliner, isHeli, isEmergency, EMERGENCY_TEXT, distanceNm, predict, esc, greatCircle } from './format.js';
 import { lookupRoute, routePlausible } from '../relay/lib/routes.js';
+import { validate, observe, matchFor, aircraftEntry, flightEntry } from './watch.js';
 import { SOURCES, fetchAll, findAircraft, MAX_DIST_NM } from '../relay/lib/sources.js';
 import { fromReadsb, mergeAircraft } from '../relay/lib/normalize.js';
 
@@ -98,11 +99,15 @@ async function setupLayers() {
   map.addLayer({ id: 'ac-icon', type: 'symbol', source: 'ac',
     layout: {
       'icon-image': ['get', 'icon'],
-      'icon-size': ['interpolate', ['linear'], ['zoom'], 2, ['case', ['get', 'sel'], 0.6, 0.22], 5, ['case', ['get', 'sel'], 0.7, 0.36], 7, ['case', ['get', 'sel'], 0.85, 0.6], 11, ['case', ['get', 'sel'], 1.1, 0.85]],
+      // Icons are drawn to scale by type (an A380 is bigger than a Cessna), then sized by zoom.
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 2, ['case', ['get', 'sel'], 0.55, 0.22], 5, ['case', ['get', 'sel'], 0.65, 0.33], 7, ['case', ['get', 'sel'], 0.8, 0.55], 11, ['case', ['get', 'sel'], 1, 0.78]],
       'icon-rotate': ['get', 'track'], 'icon-rotation-alignment': 'map',
       'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'z'],
     },
-    paint: { 'icon-color': colorExpr, 'icon-halo-color': light ? 'rgba(6,11,23,.95)' : 'rgba(6,11,23,.7)', 'icon-halo-width': light ? 1.6 : 1 } });
+    // Military aircraft get a thin amber outline: easy to spot once you know it, without shouting.
+    paint: { 'icon-color': colorExpr, 'icon-opacity': ['case', ['get', 'sel'], 1, ['==', ['get', 'alt'], 0], 0.7, 1],
+      'icon-halo-color': ['case', ['get', 'mil'], light ? 'rgba(196,112,0,.95)' : 'rgba(255,176,32,.85)', light ? 'rgba(6,11,23,.95)' : 'rgba(6,11,23,.7)'],
+      'icon-halo-width': ['case', ['get', 'mil'], 1.4, light ? 1.6 : 1], 'icon-halo-blur': ['case', ['get', 'mil'], 0.6, 0] } });
   map.addLayer({ id: 'ac-hit', type: 'circle', source: 'ac', paint: { 'circle-radius': 16, 'circle-opacity': 0 } });
   render(true);
 }
@@ -240,6 +245,16 @@ const tileAge = new Map(); // tile key -> when it was last fetched
 let tileTimer = null;
 let tileSweepMs = 0;
 
+// Every adsb.fi request from this page (map tiles and saved-item checks) waits its turn here.
+let fiNext = 0;
+let fiChain = Promise.resolve();
+function fiTurn() {
+  fiChain = fiChain.then(() => new Promise((resolve) => {
+    setTimeout(() => { fiNext = Date.now() + TILE_GAP_MS; resolve(); }, Math.max(0, fiNext - Date.now()));
+  }));
+  return fiChain;
+}
+
 function startTiles() {
   clearTimeout(tileTimer);
   tileTimer = setTimeout(tileLoop, 200);
@@ -277,14 +292,14 @@ async function tileLoop() {
     const at = tileAge.get(t.key) || 0;
     if (!next || at < next.at) next = { ...t, at };
   }
-  const started = Date.now();
-  let wait = TILE_GAP_MS;
+  let wait = 0;
+  await fiTurn();
   try {
     const r = state.relay
       ? await fromRelay(next.lat, next.lon, MAX_DIST_NM, ['adsbfi'])
       : await fetchAll({ lat: next.lat, lon: next.lon, dist: MAX_DIST_NM, ids: ['adsbfi'], only: ['readsb'], timeout: 4000 });
     const st = r.sources && r.sources.adsbfi;
-    if (st && !st.ok) wait = 5000; // refused or paused: back off, then carry on
+    if (st && !st.ok) { wait = 5000; fiNext = Date.now() + 5000; } // refused or paused: back off, then carry on
     else tileAge.set(next.key, Date.now());
     if (st) { state.status.adsbfi = { ...st, count: state.shown }; renderStatus(); }
     ingest(r.aircraft || []);
@@ -292,8 +307,8 @@ async function tileLoop() {
     console.warn('tile failed', e);
     wait = 5000;
   }
-  // The gap runs from the start of this request, so tiles go out about once every 1.25 s.
-  tileTimer = setTimeout(tileLoop, Math.max(100, wait - (Date.now() - started)));
+  // fiTurn() spaces the requests, so the next tile can queue straight away.
+  tileTimer = setTimeout(tileLoop, wait || 30);
 }
 
 async function fromRelay(lat, lon, dist, ids) {
@@ -378,7 +393,7 @@ function render(force = false) {
     a._pos = [lon, lat];
     shown++;
     feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] },
-      properties: { hex: a.hex, icon: shapeFor(a), track: a.track ?? 0, alt: a.ground ? 0 : a.alt ?? 0, sel, emg, z: sel ? 3 : emg ? 2 : (a.alt ?? 0) / 100000 } });
+      properties: { hex: a.hex, icon: shapeFor(a), mil: !!a.military, track: a.track ?? 0, alt: a.ground ? 0 : a.alt ?? 0, sel, emg, z: sel ? 3 : emg ? 2 : (a.alt ?? 0) / 100000 } });
     if ((sel || state.allTrails) && a.trail.length) {
       const pts = unwrapLine([...a.trail, [lon, lat, a.alt ?? 0]]);
       if (sel) a._trailStart = pts[0];
@@ -416,7 +431,7 @@ function renderTags(tags) {
   for (const { a, sel, emg, lon, lat } of tags) {
     seen.add(a.hex);
     let m = tagMarkers.get(a.hex);
-    const cls = `tag mono ${sel ? 'sel' : emg ? 'emg' : 'sel'}`;
+    const cls = `tag mono ${sel ? 'sel' : emg ? 'emg' : 'sel'}${a.military ? ' mil' : ''}`;
     const text = emg && !sel ? (a.squawk || 'SOS') : a.flight || a.reg || fmt.hex(a);
     if (!m) {
       const box = document.createElement('div');
@@ -495,10 +510,13 @@ function buildCard(a) {
     <div class="src-line" id="c-src"></div>
     <div class="actions">
       <button class="btn primary" id="c-follow" aria-pressed="false">Follow</button>
+      <button class="btn" id="c-save">Save</button>
       <button class="btn" id="c-share">Share</button>
     </div>`;
   $('c-close').onclick = () => select(null);
   $('c-follow').onclick = () => setFollow(!state.follow);
+  $('c-save').onclick = () => offerSave(a);
+  renderSaveButton(a);
   $('c-share').onclick = () => share(a);
   updateCard();
   renderRoute(a);
@@ -975,21 +993,246 @@ $('ov-notify').addEventListener('change', async (e) => {
 pollEmergencies();
 setInterval(pollEmergencies, 60000);
 
-// ---------- Panels ----------
-const panels = [['btn-filter', 'filter-menu'], ['btn-layers', 'layers-panel'], ['btn-sources', 'sources-panel'], ['btn-alerts', 'alerts-panel']];
+// ---------- Saved aircraft & flights ----------
+// Each item is checked about once a minute anywhere in the world: from the map's own data when it is in view,
+// otherwise with one adsb.fi lookup through the relay. Take-offs and landings raise an alert.
+const watch = {
+  list: store.get('watch', []),
+  notify: store.get('watchNotify', false) && 'Notification' in window && Notification.permission === 'granted',
+  candidates: [],
+  running: false,
+};
 
-function openPanel(id) {
+function saveWatch() {
+  store.set('watch', watch.list);
+  renderSavedBadge();
+  if (!$('saved-panel').hidden) renderWatch();
+  if (state.selected) { const a = state.aircraft.get(state.selected); if (a) renderSaveButton(a); }
+}
+
+function isSaved(a) {
+  return watch.list.some((e) => (e.kind === 'aircraft' && e.hex === a.hex) || (e.kind === 'flight' && a.flight && e.callsign === a.flight.toUpperCase()));
+}
+
+function renderSaveButton(a) {
+  const b = $('c-save');
+  if (!b) return;
+  const on = isSaved(a);
+  b.textContent = on ? '★ Saved' : 'Save';
+  b.classList.toggle('on', on);
+}
+
+async function liveLookup(kind, value) {
+  if (!state.relay) return [];
+  await fiTurn();
+  const r = await fetch(`${state.relay}/api/lookup?${kind}=${encodeURIComponent(value)}`);
+  if (r.status === 429) { fiNext = Date.now() + 10000; throw Object.assign(new Error('busy'), { status: 429 }); }
+  if (!r.ok) throw new Error(`lookup HTTP ${r.status}`);
+  return (await r.json()).aircraft || [];
+}
+
+/** From the flight card: offer to save this aircraft and, if it has one, its flight number. */
+function offerSave(a) {
+  const route = a.flight ? state.routes.get(a.flight) : null;
+  watch.candidates = [aircraftEntry({ hex: a.hex, reg: a.reg, type: a.type, desc: a.desc, owner: a.owner })];
+  if (a.flight && /^[A-Z0-9]{2,8}$/.test(a.flight)) watch.candidates.push(flightEntry(a.flight, route && route.route && route.plausible !== false ? route : null));
+  watch.candidates = watch.candidates.filter((c) => !watch.list.some((e) => e.id === c.id));
+  setWatchMsg(watch.candidates.length ? 'Choose what to save:' : 'Already saved.');
+  openPanel('saved-panel', true);
+}
+
+function setWatchMsg(text, err = false) {
+  const m = $('watch-msg');
+  m.textContent = text || '';
+  m.classList.toggle('err', err);
+}
+
+$('watch-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const text = $('watch-q').value;
+  $('watch-add').disabled = true;
+  setWatchMsg('Checking…');
+  watch.candidates = [];
+  renderWatch();
+  try {
+    const r = await validate(text, { live: liveLookup });
+    if (r.error) return setWatchMsg(r.error, true);
+    const fresh = r.candidates.filter((c) => !watch.list.some((x) => x.id === c.id));
+    if (!fresh.length) return setWatchMsg('Already saved.');
+    if (fresh.length === 1) {
+      addWatch(fresh[0]);
+      $('watch-q').value = '';
+      return;
+    }
+    watch.candidates = fresh;
+    setWatchMsg(`${text.toUpperCase().trim()} matches more than one thing. Choose:`);
+  } finally {
+    $('watch-add').disabled = false;
+    renderWatch();
+  }
+});
+
+function addWatch(entry) {
+  watch.list.unshift(entry);
+  watch.candidates = watch.candidates.filter((c) => c.id !== entry.id);
+  setWatchMsg(`Saved ${entry.label}.${watch.notify ? '' : ' Turn on notifications below to hear when it takes off or lands.'}`);
+  saveWatch();
+  checkOne(entry).then(saveWatch);
+}
+
+function entrySub(e) {
+  if (e.kind === 'flight') return ['Flight', e.iata && e.iata !== e.callsign ? e.iata : null, e.airline, e.route].filter(Boolean).join(' · ');
+  return [e.desc || e.type, e.owner, e.reg ? e.hex.toUpperCase() : null].filter(Boolean).join(' · ');
+}
+
+function ago(ms) {
+  const m = Math.round(ms / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+}
+
+function entryStatus(e) {
+  const st = e.st || {};
+  const late = st.seen && Date.now() - st.seen > 90000 ? ` · ${ago(Date.now() - st.seen)}` : '';
+  if (st.phase === 'air') return `Flying · ${st.alt != null ? `${fmt.count(st.alt)} ft` : 'altitude unknown'}${st.flight && e.kind === 'aircraft' ? ` · ${st.flight}` : ''}${late}`;
+  if (st.phase === 'ground') return `On the ground${late}`;
+  if (st.phase === 'offline') return st.seen ? `Not tracked · last seen ${ago(Date.now() - st.seen)}` : 'Not flying right now';
+  return 'Checking…';
+}
+
+const BELL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>';
+const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+
+function renderWatch() {
+  const cands = watch.candidates.map((c, i) => `<button class="cand" data-c="${i}"><span><b>${esc(c.label)}</b><small>${esc(entrySub(c) || (c.kind === 'flight' ? 'Flight' : 'Aircraft'))}</small></span><span class="plus">+ Save</span></button>`).join('');
+  const rows = watch.list.map((e, i) => `<div class="w-row"><span class="w-dot ${esc(e.st?.phase || '')}"></span>
+    <button class="w-main" data-i="${i}" title="Show on the map"><b>${esc(e.label)}</b><small>${esc(entryStatus(e))}</small><small>${esc(entrySub(e))}</small></button>
+    <button class="ib" data-bell="${i}" aria-pressed="${e.alerts !== false}" aria-label="Alerts for ${esc(e.label)}">${BELL}</button>
+    <button class="ib" data-del="${i}" aria-label="Remove ${esc(e.label)}">${CROSS}</button></div>`).join('');
+  $('watch-list').innerHTML = cands + (rows || (cands ? '' : '<div class="alerts-empty">Nothing saved yet. Add a registration, flight number or hex code above, or tap Save on any flight.</div>'));
+  $('watch-list').querySelectorAll('.cand').forEach((b) => (b.onclick = () => { addWatch(watch.candidates[+b.dataset.c]); renderWatch(); }));
+  $('watch-list').querySelectorAll('[data-i]').forEach((b) => (b.onclick = () => showEntry(watch.list[+b.dataset.i])));
+  $('watch-list').querySelectorAll('[data-bell]').forEach((b) => (b.onclick = () => { const e = watch.list[+b.dataset.bell]; e.alerts = e.alerts === false; saveWatch(); }));
+  $('watch-list').querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => { watch.list.splice(+b.dataset.del, 1); saveWatch(); }));
+  $('watch-notify').checked = watch.notify;
+}
+
+function renderSavedBadge() {
+  const flying = watch.list.filter((e) => e.st?.phase === 'air').length;
+  const c = $('saved-count');
+  c.hidden = !flying;
+  c.textContent = String(flying);
+  $('btn-saved').classList.toggle('on', watch.list.length > 0);
+  $('btn-saved').setAttribute('aria-label', `Saved aircraft and flights${flying ? `, ${flying} flying` : ''}`);
+}
+
+function showEntry(e) {
+  const live = matchFor(e, [...state.aircraft.values()]);
+  if (live) { openPanel(null); return pick(live); }
+  const st = e.st || {};
+  if (st.phase !== 'offline' && st.lat != null && st.hex) {
+    openPanel(null);
+    return pick({ hex: st.hex, lat: st.lat, lon: st.lon, alt: st.alt, ground: st.phase === 'ground', flight: st.flight, ts: st.seen, src: ['adsbfi'] });
+  }
+  toast(`${e.label} isn't being tracked right now${st.seen ? ` (last seen ${ago(Date.now() - st.seen)})` : ''}.`);
+}
+
+/** Check one saved item and raise an alert on take-off or landing. */
+async function checkOne(e) {
+  const now = Date.now();
+  let a = matchFor(e, [...state.aircraft.values()]);
+  if (a && now - a.ts > 30000) a = null;
+  if (!a) {
+    try {
+      const list = await liveLookup(e.kind === 'aircraft' ? 'hex' : 'callsign', e.kind === 'aircraft' ? e.hex : e.callsign);
+      a = matchFor(e, list) || null;
+      if (a) ingest([a]); // show it on the map too
+    } catch (err) {
+      return err.status === 429 ? 'busy' : 'error'; // leave its state alone and try next round
+    }
+  }
+  const r = observe(e.st, a, now);
+  e.st = r.st;
+  if (r.event && e.alerts !== false) watchAlert(e, r.event);
+  return 'ok';
+}
+
+async function checkAll() {
+  if (watch.running || !watch.list.length) return;
+  watch.running = true;
+  try {
+    for (const e of [...watch.list]) {
+      if (document.hidden && !watch.notify) break; // nothing to tell anyone; catch up when the tab is back
+      if (!watch.list.includes(e)) continue;
+      if ((await checkOne(e)) === 'busy') break;
+    }
+    saveWatch();
+  } finally {
+    watch.running = false;
+  }
+}
+
+function airportNear(e, lat, lon, i) {
+  const ap = e.airports && e.airports[i];
+  return ap && ap.lat != null && lat != null && distanceNm(lat, lon, ap.lat, ap.lon) < 20 ? ap.iata || ap.icao : null;
+}
+
+function watchAlert(e, ev) {
+  const a = ev.a;
+  const st = e.st;
+  let title, body;
+  if (ev.type === 'takeoff') {
+    const from = airportNear(e, st.lat, st.lon, 0);
+    title = ev.probable ? `${e.label} is airborne` : `${e.label} took off${from ? ` from ${from}` : ''}`;
+    body = [e.kind === 'aircraft' && a?.flight ? `As ${a.flight}` : null, e.route, a?.alt != null ? `climbing through ${fmt.count(a.alt)} ft` : null].filter(Boolean).join(' · ');
+  } else {
+    const at = airportNear(e, st.lat, st.lon, e.airports ? e.airports.length - 1 : 0);
+    title = ev.probable ? `${e.label} has probably landed${at ? ` at ${at}` : ''}` : `${e.label} landed${at ? ` at ${at}` : ''}`;
+    body = ev.probable ? `Tracking stopped at ${st.alt != null ? `${fmt.count(st.alt)} ft` : 'low altitude'} while descending` : [e.route, 'On the ground now'].filter(Boolean).join(' · ');
+  }
+  toast(`${title}${body ? ` · ${body}` : ''}`);
+  if (watch.notify && document.visibilityState !== 'visible') {
+    try {
+      const n = new Notification(title, { body: body || 'Tap to open Contrail', icon: 'icon.svg', tag: `contrail-watch-${e.id}-${ev.type}` });
+      n.onclick = () => { window.focus(); showEntry(e); n.close(); };
+    } catch { /* notifications unavailable */ }
+  }
+}
+
+$('watch-notify').addEventListener('change', async (e) => {
+  if (!e.target.checked) { watch.notify = false; store.set('watchNotify', false); return; }
+  if (!('Notification' in window)) { e.target.checked = false; return toast('This browser does not support notifications.'); }
+  const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+  watch.notify = perm === 'granted';
+  e.target.checked = watch.notify;
+  store.set('watchNotify', watch.notify);
+  toast(watch.notify ? 'You will be notified when saved aircraft take off or land, while Contrail is open in a tab.' : 'Notifications are blocked for this site in your browser settings.');
+});
+
+renderSavedBadge();
+setTimeout(checkAll, 2500);
+setInterval(checkAll, 60000);
+
+// ---------- Panels ----------
+const panels = [['btn-filter', 'filter-menu'], ['btn-layers', 'layers-panel'], ['btn-sources', 'sources-panel'], ['btn-alerts', 'alerts-panel'], ['btn-saved', 'saved-panel']];
+
+function openPanel(id, keep = false) {
   for (const [btn, panel] of panels) {
-    const open = panel === id && $(panel).hidden;
+    const open = panel === id && ($(panel).hidden || keep);
     $(panel).hidden = !open;
     $(btn).setAttribute('aria-expanded', String(open));
     if (open && panel === 'sources-panel') renderSources();
     if (open && panel === 'alerts-panel') renderAlerts();
+    if (open && panel === 'saved-panel') renderWatch();
   }
 }
 for (const [btn, panel] of panels) $(btn).addEventListener('click', (e) => { e.stopPropagation(); openPanel(panel); });
 document.addEventListener('click', (e) => {
-  if (!e.target.closest('.popover') && !e.target.closest('.topbar') && !e.target.closest('.controls')) openPanel(null);
+  // A button redrawn by its own click is no longer in the page: that isn't a click outside the panel.
+  const inside = !document.contains(e.target) || e.target.closest('.popover, .topbar, .controls, .card');
+  if (!inside) openPanel(null);
   if (!e.target.closest('#search')) results.hidden = true;
 });
 document.addEventListener('keydown', (e) => {

@@ -2,8 +2,8 @@ import UIKit
 
 /// Renders the aircraft silhouettes as template images, so MapLibre can tint them by altitude.
 enum PlaneIcons {
-    static func image(for shape: PlaneShape, size: CGFloat = 32) -> UIImage {
-        let s = size / 24
+    static func image(for shape: PlaneShape, size: CGFloat = 40) -> UIImage {
+        let s = size / 32
         let path = UIBezierPath()
         for c in PlaneShape.parse(shape.path) {
             switch c {
