@@ -54,9 +54,11 @@ repo with Root Directory `contrail/relay`; pushes to `master` deploy production)
 3. Deploy. The relay answers at `https://<project>.vercel.app/api`.
 4. Optional: a free OpenSky account raises its limits. Create an API client on opensky-network.org,
    then add `OPENSKY_CLIENT_ID` and `OPENSKY_CLIENT_SECRET` as Vercel environment variables.
-5. Put the relay address in `js/config.js` (`relayUrl`).
+5. Optional: an adsb.lol API key (free from https://www.adsb.lol/request) raises adsb.lol's daily quota, which
+   also covers flight track history. Add it as the Vercel environment variable `ADSBLOL_API_KEY`.
+6. Put the relay address in `js/config.js` (`relayUrl`).
 
-Endpoints: `/api/aircraft?lat=&lon=&dist=&sources=`, `/api/find?q=`, `/api/route?callsign=&lat=&lon=`,
+Endpoints: `/api/aircraft?lat=&lon=&dist=&sources=`, `/api/find?q=`, `/api/trace?hex=`, `/api/route?callsign=&lat=&lon=`,
 `/api/photo?hex=`, `/api/sources`. Responses are cached at Vercel's edge for a few seconds so the
 community networks see few calls.
 

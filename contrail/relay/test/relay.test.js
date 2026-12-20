@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fromReadsb, fromOpenSky, fromOgn, mergeAircraft } from '../lib/normalize.js';
 import { fetchAll, bbox, resetPauses, pauseFor } from '../lib/sources.js';
 import { parseAdsbdb, routePlausible } from '../lib/routes.js';
+import { parseTrace } from '../lib/trace.js';
 import aircraftHandler from '../api/aircraft.js';
 
 const readsb = { hex: 'A3F2C1', flight: 'UAL837  ', r: 'N29981', t: 'B789', alt_baro: 14250, gs: 382, track: 64, baro_rate: 2400, squawk: '3346', category: 'A5', dbFlags: 0, lat: 37.7, lon: -122.3, seen_pos: 1.5, type: 'adsb_icao' };
@@ -98,4 +99,23 @@ test('adsbdb route parses and plausibility check', () => {
   assert.equal(routePlausible(r, 52, -40), true); // over the Atlantic
   assert.equal(routePlausible(r, 29.9, -95.3), false); // Houston: stale route
   assert.equal(parseAdsbdb({ response: 'unknown callsign' }), null);
+});
+
+test('trace keeps only the current leg', () => {
+  const t = {
+    timestamp: 1000,
+    trace: [
+      [0, 50, 8, 30000, 400, 90, 0],
+      [100, 50.1, 8.1, 'ground', 0, 0, 0],
+      [4000, 50.1, 8.1, 'ground', 5, 0, 0],
+      [4010, 50.1, 8.1, 'ground', 20, 0, 0],
+      [4060, 50.12, 8.12, 1500, 160, 90, 0],
+      [4300, 50.3, 8.6, 12000, 300, 90, 0],
+    ],
+  };
+  const pts = parseTrace(t);
+  assert.equal(pts.length, 3);
+  assert.deepEqual(pts[0], [8.1, 50.1, 0, 5010000]);
+  assert.equal(pts[2][2], 12000);
+  assert.deepEqual(parseTrace({}), []);
 });

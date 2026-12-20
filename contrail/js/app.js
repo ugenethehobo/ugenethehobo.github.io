@@ -34,6 +34,7 @@ const state = {
   lastPoll: 0,
   routes: new Map(),
   photos: new Map(),
+  traces: new Map(), // hex -> 'loading' | 'none' | 'done'
 };
 
 const FILTERS = [
@@ -260,7 +261,7 @@ function ingest(list) {
     const last = trail[trail.length - 1];
     if (Math.abs(last[0] - a.lon) + Math.abs(last[1] - a.lat) > 0.002) {
       trail.push([a.lon, a.lat, a.alt ?? last[2], a.ts]);
-      if (trail.length > 400) trail.splice(0, trail.length - 400);
+      if (trail.length > 3000) trail.splice(0, trail.length - 3000);
     }
     state.aircraft.set(a.hex, { ...prev, ...a, trail });
   }
@@ -373,6 +374,7 @@ function select(hex, fly = false) {
   render(true);
   loadRoute(a);
   loadPhoto(a);
+  loadTrace(a);
 }
 
 function buildCard(a) {
@@ -452,8 +454,29 @@ async function loadRoute(a) {
   if (cur && cur.flight === a.flight) renderRoute(cur);
 }
 
-// No free network shares a flight's past track with other sites, so the part flown before Contrail first saw
-// the plane is drawn as an estimate: the great circle from the origin airport to where our trail begins.
+// The real track flown so far, from adsb.lol's stored traces through the relay (adsb.lol does not let other
+// sites read it directly). If it can't be had, the part before Contrail first saw the plane is drawn as an
+// estimate: the great circle from the origin airport to where our trail begins.
+async function loadTrace(a) {
+  if (!state.relay || !/^[0-9a-f]{6}$/.test(a.hex) || state.traces.has(a.hex)) return;
+  state.traces.set(a.hex, 'loading');
+  let pts = [];
+  try {
+    const r = await fetch(`${state.relay}/api/trace?hex=${a.hex}`);
+    if (r.ok) pts = (await r.json()).points || [];
+  } catch { /* fall back to the estimate */ }
+  const cur = state.aircraft.get(a.hex);
+  if (!cur || !pts.length) {
+    state.traces.set(a.hex, 'none');
+    return;
+  }
+  const lastTs = pts[pts.length - 1][3];
+  const newer = cur.trail.filter((p) => p[3] && p[3] > lastTs);
+  cur.trail = [...pts, ...newer];
+  state.traces.set(a.hex, 'done');
+  render(true);
+}
+
 let airportMarkers = [];
 let routeKey = '';
 

@@ -72,7 +72,8 @@ async function openskyAuth(opts) {
 
 async function fetchOne(src, lat, lon, dist, opts) {
   if (src.kind === 'readsb') {
-    const j = await getJson(src.url(lat, lon, dist), { headers: opts.headers, timeout: opts.timeout });
+    const headers = src.id === 'adsblol' && opts.adsblolKey ? { ...opts.headers, 'x-api-key': opts.adsblolKey } : opts.headers;
+    const j = await getJson(src.url(lat, lon, dist), { headers, timeout: opts.timeout });
     const now = Number(j.now) || Date.now();
     const list = j.ac || j.aircraft || [];
     return list.map((a) => fromReadsb(a, now, src.id)).filter(Boolean);
@@ -156,7 +157,7 @@ export async function findAircraft(q, opts = {}) {
   const lists = await Promise.all(
     paths.map(async (p) => {
       try {
-        const j = await getJson(`https://api.adsb.lol/v2/${p}`, { headers: opts.headers });
+        const j = await getJson(`https://api.adsb.lol/v2/${p}`, { headers: opts.adsblolKey ? { ...opts.headers, 'x-api-key': opts.adsblolKey } : opts.headers });
         const now = Number(j.now) || Date.now();
         return (j.ac || []).map((a) => fromReadsb(a, now, 'adsblol')).filter(Boolean);
       } catch {
