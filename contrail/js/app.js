@@ -207,6 +207,7 @@ async function poll() {
     if (failed && failed === jobs.length) throw new Error('Relay could not be reached');
     state.lastPoll = Date.now();
     renderStatus();
+    queueVisibleTraces();
   } catch (e) {
     console.warn('poll failed', e);
     state.status = { relay: { name: 'Relay', ok: false, error: String(e.message || e) } };
@@ -302,9 +303,21 @@ function render(force = false) {
     if ((sel || state.allTrails) && a.trail.length) {
       const pts = unwrapLine([...a.trail, [lon, lat, a.alt ?? 0]]);
       if (sel) a._trailStart = pts[0];
+      // One line per run of similar altitude (coloured by that altitude) instead of one per segment:
+      // a full track becomes a handful of features, so many tracks stay smooth.
+      const band = sel ? 1000 : 2500;
+      let run = [pts[0].slice(0, 2)];
+      let runBand = Math.floor((pts[1] ? pts[1][2] ?? 0 : 0) / band);
       for (let i = 1; i < pts.length; i++) {
-        trails.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: [pts[i - 1].slice(0, 2), pts[i].slice(0, 2)] }, properties: { alt: pts[i][2], sel } });
+        const b = Math.floor((pts[i][2] ?? 0) / band);
+        if (b !== runBand && run.length > 1) {
+          trails.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: run }, properties: { alt: runBand * band + band / 2, sel } });
+          run = [run[run.length - 1]];
+          runBand = b;
+        }
+        run.push(pts[i].slice(0, 2));
       }
+      if (run.length > 1) trails.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: run }, properties: { alt: runBand * band + band / 2, sel } });
     }
     if (sel || emg || (state.labels && zoom >= 7 && bounds.contains([lon, lat]))) tags.push({ a, sel, emg, lon, lat });
   }
@@ -470,14 +483,29 @@ function checkRouteAgainstTrack(a) {
   if (state.selected === a.hex) renderRoute(a);
 }
 
+let tracesPausedUntil = 0;
+
 async function loadTrace(a) {
   if (!state.relay || !/^[0-9a-f]{6}$/.test(a.hex) || state.traces.has(a.hex)) return;
   state.traces.set(a.hex, 'loading');
   let pts = [];
   try {
     const r = await fetch(`${state.relay}/api/trace?hex=${a.hex}`);
+    if (r.status === 429) {
+      // adsb.lol's daily quota is used up: stop asking for a while, and allow a retry for this plane later.
+      tracesPausedUntil = Date.now() + (Number(r.headers.get('retry-after')) || 600) * 1000;
+      traceQueue.length = 0;
+      state.traces.delete(a.hex);
+      return;
+    }
     if (r.ok) pts = (await r.json()).points || [];
-  } catch { /* fall back to the estimate */ }
+    else throw new Error(`HTTP ${r.status}`);
+  } catch {
+    // Network or upstream error: draw the estimate for now and allow another try in a minute.
+    state.traces.set(a.hex, 'none');
+    setTimeout(() => { if (state.traces.get(a.hex) === 'none') state.traces.delete(a.hex); }, 60000);
+    return;
+  }
   const cur = state.aircraft.get(a.hex);
   if (!cur || !pts.length) {
     state.traces.set(a.hex, 'none');
@@ -489,6 +517,49 @@ async function loadTrace(a) {
   state.traces.set(a.hex, 'done');
   checkRouteAgainstTrack(cur);
   render(true);
+}
+
+// With "Trails for all aircraft" on, load real tracks for the planes in view too. adsb.lol meters every track,
+// so this only runs when zoomed in, nearest planes first, a few at a time, and once per plane.
+const TRACE_MIN_ZOOM = 7;
+const TRACE_BATCH = 25;
+const traceQueue = [];
+let traceWorkers = 0;
+
+let traceView = '';
+
+// One batch per map position: moving or zooming the map loads the next nearest planes.
+function queueVisibleTraces() {
+  if (!state.allTrails || !state.relay || Date.now() < tracesPausedUntil || map.getZoom() < TRACE_MIN_ZOOM) return;
+  const cc = map.getCenter();
+  const view = `${cc.lat.toFixed(2)},${cc.lng.toFixed(2)},${Math.floor(map.getZoom() * 2)}`;
+  if (view === traceView) return;
+  traceView = view;
+  const b = map.getBounds();
+  const c = map.getCenter();
+  const want = [];
+  for (const a of state.aircraft.values()) {
+    if (state.traces.has(a.hex) || traceQueue.includes(a.hex) || !/^[0-9a-f]{6}$/.test(a.hex) || a.ground) continue;
+    const pos = a._pos || [a.lon, a.lat];
+    if (!b.contains(pos)) continue;
+    want.push([distanceNm(c.lat, c.lng, pos[1], pos[0]), a.hex]);
+  }
+  want.sort((x, y) => x[0] - y[0]);
+  traceQueue.length = 0;
+  traceQueue.push(...want.slice(0, TRACE_BATCH).map((w) => w[1]));
+  while (traceWorkers < 3 && traceQueue.length) runTraceWorker();
+}
+
+async function runTraceWorker() {
+  traceWorkers++;
+  try {
+    while (traceQueue.length && Date.now() >= tracesPausedUntil) {
+      const a = state.aircraft.get(traceQueue.shift());
+      if (a) await loadTrace(a);
+    }
+  } finally {
+    traceWorkers--;
+  }
 }
 
 let airportMarkers = [];
@@ -760,7 +831,7 @@ function setWeather(on) {
 }
 $('ov-weather').addEventListener('change', (e) => setWeather(e.target.checked));
 $('btn-weather').addEventListener('click', () => setWeather(!state.weather));
-$('ov-trails').addEventListener('change', (e) => { state.allTrails = e.target.checked; store.set('allTrails', state.allTrails); render(true); });
+$('ov-trails').addEventListener('change', (e) => { state.allTrails = e.target.checked; store.set('allTrails', state.allTrails); render(true); traceView = ''; queueVisibleTraces(); });
 $('ov-labels').addEventListener('change', (e) => { state.labels = e.target.checked; store.set('labels', state.labels); render(true); });
 
 function renderSources() {

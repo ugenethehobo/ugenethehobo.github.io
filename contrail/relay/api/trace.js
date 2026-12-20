@@ -9,9 +9,14 @@ export default async function handler(req, res) {
   if (!/^[0-9a-f]{6}$/.test(hex)) return sendJson(res, 400, { error: 'hex is required' });
   try {
     const t = await fetchTrace(hex, { headers: UA, apiKey: process.env.ADSBLOL_API_KEY });
-    // Cached briefly at Vercel's edge so several viewers of one flight cost one metered call.
-    sendJson(res, 200, { hex, source: 'adsblol', ...t }, t.points.length ? 30 : 60);
+    // Cached at Vercel's edge so viewers of one flight share a metered call. The app keeps extending the
+    // track with live positions, so the history itself can be a few minutes old.
+    sendJson(res, 200, { hex, source: 'adsblol', ...t }, t.points.length ? 180 : 300);
   } catch (e) {
+    if (e.status === 429) {
+      res.setHeader('Retry-After', e.retryAfter || '600');
+      return sendJson(res, 429, { hex, points: [], error: 'adsb.lol daily quota reached' });
+    }
     sendJson(res, 502, { hex, points: [], error: String(e.message || e) });
   }
 }

@@ -59,8 +59,8 @@ export async function fetchTrace(hex, opts = {}) {
   if (!/^[0-9a-f]{6}$/.test(h)) throw new Error('bad hex');
   const headers = { ...opts.headers };
   if (opts.apiKey) headers['x-api-key'] = opts.apiKey;
-  const res = await fetch(`https://api.adsb.lol/1/trace/full/${h}`, { headers, signal: AbortSignal.timeout(opts.timeout || 8000) });
+  const res = await fetch(`https://api.adsb.lol/1/trace/full/${h}`, { headers, signal: AbortSignal.timeout(opts.timeout || 12000) });
   if (res.status === 404) return { points: [] };
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status, retryAfter: res.headers.get('retry-after') });
   return { points: parseTrace(await res.json()) };
 }
