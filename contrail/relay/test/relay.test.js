@@ -129,3 +129,13 @@ test('trace keeps an oceanic gap inside one flight', () => {
   assert.equal(pts.length, 5);
   assert.equal(pts[0][2], 0);
 });
+
+test('trace splits at a turnaround hidden in a coverage gap', () => {
+  const t = { timestamp: 0, trace: [
+    [0, 43.68, -79.62, 'ground', 0, 0, 0], [60, 43.7, -79.6, 1000, 160, 180, 0], [3000, 25, -78, 30000, 450, 180, 0],
+    [9000, 19.24, -78.4, 17000, 365, 180, 0], [15900, 19.85, -78.03, 24000, 420, 0, 1], [17000, 25, -78, 37000, 480, 0, 0],
+  ] };
+  const pts = parseTrace(t);
+  assert.equal(pts.length, 2);
+  assert.deepEqual(pts[0].slice(0, 2), [-78.03, 19.85]);
+});

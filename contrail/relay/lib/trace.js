@@ -6,7 +6,14 @@
 
 const GAP_S = 25 * 60; // a gap this long means a new flight
 
-const isLow = (p) => p[3] === 'ground' || !Number.isFinite(p[3]) || p[3] < 8000;
+function stoppedDuringGap(a, b) {
+  const r = Math.PI / 180;
+  const h = Math.sin(((b[1] - a[1]) * r) / 2) ** 2 + Math.cos(a[1] * r) * Math.cos(b[1] * r) * Math.sin(((b[2] - a[2]) * r) / 2) ** 2;
+  const nm = 2 * 3440.065 * Math.asin(Math.min(1, Math.sqrt(h)));
+  const impliedKt = nm / ((b[0] - a[0]) / 3600);
+  const cruise = Math.max(Number(a[4]) || 0, Number(b[4]) || 0, 150);
+  return impliedKt < cruise * 0.5;
+}
 
 // Returns [[lon, lat, altFt, tsMs], ...] for the current leg, oldest first.
 export function parseTrace(j) {
@@ -16,8 +23,9 @@ export function parseTrace(j) {
   for (let i = 1; i < j.trace.length; i++) {
     const p = j.trace[i];
     const prev = j.trace[i - 1];
-    // A long gap with the plane cruising at both ends is just an area without receivers (oceans), not a new flight.
-    if ((Number(p[6]) & 2) || (p[0] - prev[0] > GAP_S && (isLow(prev) || isLow(p)))) start = i;
+    // A long gap is a new flight only if the plane must have stopped: over an ocean without receivers it keeps
+    // moving at cruise speed, while a turnaround at an airport out of coverage leaves it almost where it was.
+    if ((Number(p[6]) & 2) || (p[0] - prev[0] > GAP_S && stoppedDuringGap(prev, p))) start = i;
     else if (prev[3] === 'ground' && p[3] !== 'ground') start = i - 1; // take-off: keep the runway point
   }
   const out = [];

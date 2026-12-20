@@ -448,6 +448,7 @@ async function loadRoute(a) {
     const r = await lookupRoute(a.flight);
     if (r) r.plausible = routePlausible(r, a.lat, a.lon);
     state.routes.set(a.flight, r);
+    checkRouteAgainstTrack(state.aircraft.get(a.hex) || a);
   } catch {
     state.routes.set(a.flight, null);
   }
@@ -458,6 +459,17 @@ async function loadRoute(a) {
 // The real track flown so far, from adsb.lol's stored traces through the relay (adsb.lol does not let other
 // sites read it directly). If it can't be had, the part before Contrail first saw the plane is drawn as an
 // estimate: the great circle from the origin airport to where our trail begins.
+// Route databases go by flight number and can be out of date. When the real track starts with a take-off
+// far from the listed origin, the listed route is wrong for this flight.
+function checkRouteAgainstTrack(a) {
+  const r = a && a.flight && state.routes.get(a.flight);
+  if (!r || !r.airports || state.traces.get(a.hex) !== 'done' || !a.trail.length) return;
+  const [lon, lat, alt] = a.trail[0];
+  const o = r.airports[0];
+  if (alt === 0 && o.lat != null && distanceNm(lat, lon, o.lat, o.lon) > 25) r.plausible = false;
+  if (state.selected === a.hex) renderRoute(a);
+}
+
 async function loadTrace(a) {
   if (!state.relay || !/^[0-9a-f]{6}$/.test(a.hex) || state.traces.has(a.hex)) return;
   state.traces.set(a.hex, 'loading');
@@ -475,6 +487,7 @@ async function loadTrace(a) {
   const newer = cur.trail.filter((p) => p[3] && p[3] > lastTs);
   cur.trail = [...pts, ...newer];
   state.traces.set(a.hex, 'done');
+  checkRouteAgainstTrack(cur);
   render(true);
 }
 
@@ -494,7 +507,9 @@ function renderRouteLine() {
     const pos = a._pos;
     const first = a._trailStart || pos;
     // Origin to the start of our track, if the track does not already begin near the origin.
-    if (distanceNm(o.lat, o.lon, first[1], first[0]) > 8) {
+    // Only where the real track does not start with the take-off (no track, or take-off out of receiver range).
+    const fromTakeoff = state.traces.get(a.hex) === 'done' && first[2] === 0;
+    if (!fromTakeoff && distanceNm(o.lat, o.lon, first[1], first[0]) > 8) {
       feats.push({ type: 'Feature', properties: { part: 'flown' }, geometry: { type: 'LineString', coordinates: unwrapTo(greatCircle([o.lon, o.lat], [first[0], first[1]]), first[0], true) } });
     }
     if (!a.ground && distanceNm(pos[1], pos[0], d.lat, d.lon) > 2) {
@@ -583,13 +598,16 @@ async function loadPhoto(a) {
   if (state.photos.has(a.hex)) return show(state.photos.get(a.hex));
   if (el) el.textContent = 'Loading photo…';
   try {
+    // Straight from Planespotters first (it sometimes refuses Vercel's servers), then through the relay.
     let p = null;
-    if (state.relay) {
-      p = (await (await fetch(`${state.relay}/api/photo?hex=${a.hex}`)).json()).photo;
-    } else {
-      const j = await (await fetch(`https://api.planespotters.net/pub/photos/hex/${a.hex}`)).json();
-      const x = (j.photos || [])[0];
+    try {
+      const r = await fetch(`https://api.planespotters.net/pub/photos/hex/${a.hex}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const x = ((await r.json()).photos || [])[0];
       p = x ? { src: (x.thumbnail_large || x.thumbnail || {}).src, link: x.link, photographer: x.photographer } : null;
+    } catch (e) {
+      if (!state.relay) throw e;
+      p = (await (await fetch(`${state.relay}/api/photo?hex=${a.hex}`)).json()).photo;
     }
     state.photos.set(a.hex, p);
     show(p);
