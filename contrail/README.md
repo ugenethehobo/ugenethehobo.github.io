@@ -46,6 +46,9 @@ page address.
 
 ## Relay on Vercel
 
+Deployed at **https://contrail-relay.vercel.app** (Vercel project `contrail-relay`, linked to this
+repo with Root Directory `contrail/relay`; pushes to `master` deploy production). To set up another copy:
+
 1. In Vercel, **Add New → Project**, import `ugenethehobo/ugenethehobo.github.io`.
 2. Set **Root Directory** to `contrail/relay`. Framework preset: **Other**. No build command.
 3. Deploy. The relay answers at `https://<project>.vercel.app/api`.
