@@ -182,6 +182,9 @@ def path(polys):
 
 
 PATHS = {k: path(v) for k, v in SHAPES.items()}
+# How far each silhouette reaches from the centre, as a share of the 16-unit half box: used to fit the
+# military brackets snugly around big and small aircraft alike.
+EXTENT = {k: round(max(max(abs(x - C), abs(y - C)) for p in v for x, y in p) / 16, 3) for k, v in SHAPES.items()}
 
 # ICAO type designator -> shape. First match wins; anything unmatched falls back to the ADS-B category.
 TYPE_RULES = [
@@ -217,6 +220,12 @@ if __name__ == '__main__':
     cases = ''.join(f'        case .{k}: return "{v}"\n' for k, v in PATHS.items())
     t = re.sub(r'(    var path: String \{\n        switch self \{\n).*?(        \}\n    \})', lambda m: m.group(1) + cases + m.group(2), t, flags=re.S)
     t = re.sub(r'    case [a-z, ]+\n(\n?)    var imageName', lambda m: '    case ' + ', '.join(PATHS) + '\n' + m.group(1) + '    var imageName', t, count=1)
+    sw.write_text(t)
+    s = js.read_text()
+    s = re.sub(r'export const SHAPE_EXTENT = \{.*?\};', 'export const SHAPE_EXTENT = ' + json.dumps(EXTENT) + ';', s, flags=re.S)
+    js.write_text(s)
+    t = sw.read_text()
+    t = re.sub(r'    static let extent: \[PlaneShape: Double\] = \[[^\n]*\]', '    static let extent: [PlaneShape: Double] = [' + ', '.join(f'.{k}: {v}' for k, v in EXTENT.items()) + ']', t)
     sw.write_text(t)
     rules_js = 'export const TYPE_RULES = [\n' + ''.join(f"  ['{k}', /{r}/],\n" for k, r in TYPE_RULES) + '];\n' + \
         'export const CATEGORY_SHAPES = ' + json.dumps(CATEGORY) + ';'

@@ -214,3 +214,8 @@ button { cursor: pointer; }
 .profile .lbl { position: absolute; font: 500 10px var(--mono); color: var(--faint); }
 .profile .lbl.top { top: -2px; left: 0; }
 .profile .lbl.bot { bottom: -2px; right: 0; }
+
+/* Country flags (sprite from img/flags.png, 20x15 per flag) */
+.flag { display: inline-block; width: 20px; height: 15px; vertical-align: -2px; margin-right: 6px; background-image: url(../img/flags.png); background-repeat: no-repeat; filter: drop-shadow(0 0 4px rgba(0, 0, 0, .35)); }
+.flag.txt { width: auto; height: auto; background: none; font: 600 10px var(--mono); color: var(--muted); }
+.c-country { margin: 4px 0 0; font-size: 12px; color: var(--muted); }

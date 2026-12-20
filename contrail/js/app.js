@@ -1,7 +1,9 @@
 // Contrail web app: live aircraft on a MapLibre map.
 import { CONFIG } from './config.js';
 import { BASEMAPS, basemapById, styleFor, isLight, weatherTiles } from './basemaps.js';
-import { addAircraftImages, shapeFor } from './icons.js';
+import { addAircraftImages, addBracketImage, shapeName, SHAPE_EXTENT } from './icons.js';
+import { countryOf, NAMES as COUNTRY_NAMES } from './countries.js';
+import { loadFlags, addFlagImage, flagHtml } from './flags.js';
 import { ALT_STOPS, fmt, airlineFor, isAirliner, isHeli, isEmergency, EMERGENCY_TEXT, distanceNm, predict, esc, greatCircle } from './format.js';
 import { lookupRoute, routePlausible } from '../relay/lib/routes.js';
 import { validate, observe, matchFor, aircraftEntry, flightEntry } from './watch.js';
@@ -69,6 +71,15 @@ const map = new maplibregl.Map({
 map.touchZoomRotate.disableRotation();
 map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left');
 
+/** Aircraft icon size by zoom, times k (and times the feature's `k` property when byShape is set). */
+function iconSize(k, byShape = false) {
+  const v = (sel, other) => {
+    const base = ['case', ['get', 'sel'], sel * k, other * k];
+    return byShape ? ['*', ['get', 'ext'], base] : base;
+  };
+  return ['interpolate', ['linear'], ['zoom'], 2, v(0.55, 0.22), 5, v(0.65, 0.33), 7, v(0.8, 0.55), 11, v(1, 0.78)];
+}
+
 const altRamp = ['interpolate', ['linear'], ['get', 'alt'], ...ALT_STOPS.flat()];
 const colorExpr = ['case', ['get', 'emg'], '#FF5D5D', ['get', 'sel'], '#7FE3FF', altRamp];
 
@@ -76,6 +87,7 @@ let weatherUrl = null;
 
 async function setupLayers() {
   addAircraftImages(map);
+  addBracketImage(map);
   const light = isLight(state.basemap);
   if (state.weather) await addWeather();
   map.addSource('route', { type: 'geojson', data: empty() });
@@ -100,14 +112,27 @@ async function setupLayers() {
     layout: {
       'icon-image': ['get', 'icon'],
       // Icons are drawn to scale by type (an A380 is bigger than a Cessna), then sized by zoom.
-      'icon-size': ['interpolate', ['linear'], ['zoom'], 2, ['case', ['get', 'sel'], 0.55, 0.22], 5, ['case', ['get', 'sel'], 0.65, 0.33], 7, ['case', ['get', 'sel'], 0.8, 0.55], 11, ['case', ['get', 'sel'], 1, 0.78]],
+      'icon-size': iconSize(1),
       'icon-rotate': ['get', 'track'], 'icon-rotation-alignment': 'map',
       'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'z'],
     },
-    // Military aircraft get a thin amber outline: easy to spot once you know it, without shouting.
     paint: { 'icon-color': colorExpr, 'icon-opacity': ['case', ['get', 'sel'], 1, ['==', ['get', 'alt'], 0], 0.7, 1],
-      'icon-halo-color': ['case', ['get', 'mil'], light ? 'rgba(196,112,0,.95)' : 'rgba(255,176,32,.85)', light ? 'rgba(6,11,23,.95)' : 'rgba(6,11,23,.7)'],
-      'icon-halo-width': ['case', ['get', 'mil'], 1.4, light ? 1.6 : 1], 'icon-halo-blur': ['case', ['get', 'mil'], 0.6, 0] } });
+      'icon-halo-color': light ? 'rgba(6,11,23,.95)' : 'rgba(6,11,23,.7)', 'icon-halo-width': light ? 1.6 : 1 } });
+  // Military: amber corner brackets around the aircraft, like a radar lock; a small amber ring when zoomed out.
+  const amber = light ? '#C77700' : '#FFB020';
+  map.addLayer({ id: 'mil-ring', type: 'circle', source: 'ac', maxzoom: 6, filter: ['get', 'mil'],
+    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 2, 5, 6, 9], 'circle-color': 'rgba(0,0,0,0)',
+      'circle-stroke-color': amber, 'circle-stroke-width': 1.4, 'circle-stroke-opacity': 0.9 } }, 'ac-icon');
+  map.addLayer({ id: 'mil-brackets', type: 'symbol', source: 'ac', minzoom: 6, filter: ['get', 'mil'],
+    layout: { 'icon-image': 'mil-brackets', 'icon-size': iconSize(1.3, true), 'icon-rotation-alignment': 'viewport',
+      'icon-allow-overlap': true, 'icon-ignore-placement': true },
+    paint: { 'icon-color': amber, 'icon-halo-color': light ? 'rgba(255,255,255,.6)' : 'rgba(255,176,32,.35)', 'icon-halo-width': 1, 'icon-halo-blur': 1.5 } }, 'ac-icon');
+  // Country of registration: a small flag at the upper left of each aircraft once you zoom in.
+  map.addLayer({ id: 'ac-flag', type: 'symbol', source: 'ac', minzoom: 6.5, filter: ['has', 'cc'],
+    layout: { 'icon-image': ['concat', 'flag-', ['get', 'cc']], 'icon-anchor': 'bottom-right', 'icon-rotation-alignment': 'viewport',
+      'icon-size': ['interpolate', ['linear'], ['zoom'], 6.5, 0.5, 9, 0.7, 12, 0.85], 'icon-offset': ['interpolate', ['linear'], ['zoom'], 6.5, ['literal', [-10, -8]], 12, ['literal', [-16, -14]]],
+      'icon-allow-overlap': false, 'icon-ignore-placement': false, 'icon-padding': 2, 'symbol-sort-key': ['-', 0, ['get', 'z']] },
+    paint: { 'icon-opacity': ['interpolate', ['linear'], ['zoom'], 6.5, 0, 7, 0.95] } });
   map.addLayer({ id: 'ac-hit', type: 'circle', source: 'ac', paint: { 'circle-radius': 16, 'circle-opacity': 0 } });
   render(true);
 }
@@ -129,6 +154,8 @@ function removeWeather() {
 }
 
 map.on('style.load', setupLayers);
+map.on('styleimagemissing', (e) => { if (e.id.startsWith('flag-')) addFlagImage(map, e.id.slice(5)); });
+loadFlags().then(() => render(true));
 
 map.on('click', 'ac-hit', (e) => {
   const f = e.features && e.features[0];
@@ -391,9 +418,15 @@ function render(force = false) {
     if (!sel && !keep(a)) continue;
     const [lon, lat] = predict(a, now);
     a._pos = [lon, lat];
+    if (a._shapeKey !== `${a.type}|${a.category}|${a.military}`) {
+      a._shapeKey = `${a.type}|${a.category}|${a.military}`;
+      a._shape = shapeName(a);
+    }
+    const shape = a._shape;
+    const cc = a._cc === undefined ? (a._cc = countryOf(a.hex)) : a._cc;
     shown++;
     feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] },
-      properties: { hex: a.hex, icon: shapeFor(a), mil: !!a.military, track: a.track ?? 0, alt: a.ground ? 0 : a.alt ?? 0, sel, emg, z: sel ? 3 : emg ? 2 : (a.alt ?? 0) / 100000 } });
+      properties: { hex: a.hex, icon: `ac-${shape}`, ext: SHAPE_EXTENT[shape] || 0.8, mil: !!a.military, ...(cc ? { cc } : {}), track: a.track ?? 0, alt: a.ground ? 0 : a.alt ?? 0, sel, emg, z: sel ? 3 : emg ? 2 : (a.alt ?? 0) / 100000 } });
     if ((sel || state.allTrails) && a.trail.length) {
       const pts = unwrapLine([...a.trail, [lon, lat, a.alt ?? 0]]);
       if (sel) a._trailStart = pts[0];
@@ -485,12 +518,17 @@ function select(hex, fly = false) {
   loadTrace(a);
 }
 
+function countryLine(a) {
+  const cc = countryOf(a.hex);
+  return cc ? `<p class="c-country">${flagHtml(cc)}Registered in ${esc(COUNTRY_NAMES[cc] || cc)}</p>` : '';
+}
+
 function buildCard(a) {
   const airline = airlineFor(a.flight);
   const sub = [airline || a.owner, a.desc || a.type, a.reg].filter(Boolean).map(esc).join(' · ') || 'Unknown aircraft';
   $('card').innerHTML = `
     <div class="c-head">
-      <div><h2 id="c-flight">${esc(a.flight || a.reg || fmt.hex(a))}</h2><p>${sub}</p></div>
+      <div><h2 id="c-flight">${esc(a.flight || a.reg || fmt.hex(a))}</h2><p>${sub}</p>${countryLine(a)}</div>
       <div style="display:flex;gap:6px;align-items:center">
         <span id="c-badge"></span>
         <button class="ib" id="c-close" aria-label="Close flight details"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
@@ -866,7 +904,7 @@ function localMatches(text) {
 function showResults(list, note) {
   resultItems = list;
   if (!list.length && !note) { results.hidden = true; return; }
-  results.innerHTML = list.map((a, i) => `<li><button type="button" data-i="${i}"><span class="mono">${esc(a.flight || a.reg || fmt.hex(a))}</span><small>${esc([a.reg, a.type, fmt.alt(a)].filter(Boolean).join(' · '))}</small></button></li>`).join('')
+  results.innerHTML = list.map((a, i) => `<li><button type="button" data-i="${i}"><span class="mono">${flagHtml(countryOf(a.hex))}${esc(a.flight || a.reg || fmt.hex(a))}</span><small>${esc([a.reg, a.type, fmt.alt(a)].filter(Boolean).join(' · '))}</small></button></li>`).join('')
     + (note ? `<li class="fine" style="padding:8px 10px">${esc(note)}</li>` : '');
   results.hidden = false;
 }
@@ -966,7 +1004,7 @@ function renderAlerts() {
     return;
   }
   el.innerHTML = alerts.list.length
-    ? alerts.list.map((a, i) => `<button class="alert-row" data-i="${i}"><span class="sq">${esc(a.squawk)}</span><span><b>${esc(a.flight || a.reg || fmt.hex(a))}</b><small>${esc(SQUAWK_TEXT[a.squawk] || 'Emergency')}${alertDetail(a) ? ' · ' + esc(alertDetail(a)) : ''}</small></span><span class="meta">${a.lat != null ? `${Math.round(distanceNm(map.getCenter().lat, map.getCenter().lng, a.lat, a.lon)).toLocaleString()} nm` : ''}</span></button>`).join('')
+    ? alerts.list.map((a, i) => `<button class="alert-row" data-i="${i}"><span class="sq">${esc(a.squawk)}</span><span><b>${flagHtml(countryOf(a.hex))}${esc(a.flight || a.reg || fmt.hex(a))}</b><small>${esc(SQUAWK_TEXT[a.squawk] || 'Emergency')}${alertDetail(a) ? ' · ' + esc(alertDetail(a)) : ''}</small></span><span class="meta">${a.lat != null ? `${Math.round(distanceNm(map.getCenter().lat, map.getCenter().lng, a.lat, a.lon)).toLocaleString()} nm` : ''}</span></button>`).join('')
     : '<div class="alerts-empty">No aircraft are squawking an emergency code right now.</div>';
   el.querySelectorAll('.alert-row').forEach((b) => (b.onclick = () => { openPanel(null); pick(alerts.list[+b.dataset.i]); }));
   $('ov-notify').checked = alerts.notify;
@@ -1108,7 +1146,7 @@ const CROSS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M1
 function renderWatch() {
   const cands = watch.candidates.map((c, i) => `<button class="cand" data-c="${i}"><span><b>${esc(c.label)}</b><small>${esc(entrySub(c) || (c.kind === 'flight' ? 'Flight' : 'Aircraft'))}</small></span><span class="plus">+ Save</span></button>`).join('');
   const rows = watch.list.map((e, i) => `<div class="w-row"><span class="w-dot ${esc(e.st?.phase || '')}"></span>
-    <button class="w-main" data-i="${i}" title="Show on the map"><b>${esc(e.label)}</b><small>${esc(entryStatus(e))}</small><small>${esc(entrySub(e))}</small></button>
+    <button class="w-main" data-i="${i}" title="Show on the map"><b>${flagHtml(countryOf(e.hex || e.st?.hex))}${esc(e.label)}</b><small>${esc(entryStatus(e))}</small><small>${esc(entrySub(e))}</small></button>
     <button class="ib" data-bell="${i}" aria-pressed="${e.alerts !== false}" aria-label="Alerts for ${esc(e.label)}">${BELL}</button>
     <button class="ib" data-del="${i}" aria-label="Remove ${esc(e.label)}">${CROSS}</button></div>`).join('');
   $('watch-list').innerHTML = cands + (rows || (cands ? '' : '<div class="alerts-empty">Nothing saved yet. Add a registration, flight number or hex code above, or tap Save on any flight.</div>'));
@@ -1372,4 +1410,4 @@ renderBasemaps();
 })();
 
 // For debugging in the browser console.
-window.contrail = { map, state };
+window.contrail = { map, state, select };

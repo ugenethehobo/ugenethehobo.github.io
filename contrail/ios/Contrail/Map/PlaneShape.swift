@@ -26,6 +26,8 @@ enum PlaneShape: String, CaseIterable {
         }
     }
 
+    static let extent: [PlaneShape: Double] = [.narrow: 0.834, .wide: 0.969, .quad: 0.975, .tailjet: 0.744, .bizjet: 0.634, .twinprop: 0.683, .quadprop: 0.975, .single: 0.569, .highwing: 0.612, .fighter: 0.75, .drone: 0.797, .heli: 0.692, .glider: 0.829, .balloon: 0.305, .ground: 0.438]
+
     static let typeRules: [(PlaneShape, String)] = [
         (.drone, #"^(Q1|Q4|Q9|Q25|HRON|RQ\d|MQ\d|TB2|HERM)"#),
         (.heli, #"^(EC\d|AS3|AS5|AS6|H1\d|H2\d|H47|H53|H60|H500|H269|H64|H6|R22|R44|R66|B06|B05|B47|B206|B407|B412|B427|B429|B430|B505|A109|A119|A129|A139|A149|A169|A189|S61|S64|S76|S92|UH1|AH1|CH47|MH|EH10|NH90|BK17|EXPL|MD52|MD60|MD50|MI8|MI17|MI24|MI26|KA\d|LYNX|PUMA|GAZL|ALO3|AS32|AS35|AS50|AS55|AS65|TIGR|V22)"#),

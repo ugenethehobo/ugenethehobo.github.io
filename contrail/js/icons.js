@@ -37,6 +37,7 @@ export const TYPE_RULES = [
   ['highwing', /^(C15\d|C17[0-7]|C18\d|C195|C20[5-8]|T206|T210|BL17|C210|C208|PC6|DHC2|DHC3|KODI|M7|CH7|CUB|J3|PA18|PA20|PA22|L8|BL8|ATLA|A5|SAVG|IR23|GA8|ECHO|SKYV|EVOT|AN2|KITF|RANS|MAUL)/],
   ['single', /^(PA2|P28|PA3|P32|PA46|P46T|SR2|S22T|DA40|DA20|DA50|BE3|BE2|BE33|BE35|BE36|M20|RV\d|TBM|PC12|PC21|PC7|PC9|T6|TEX2|EMB3|AT3|AT6|AT8|C82|C72R|TB\d|AA5|AA1|C77|EPIC|M600|M500|P210|NAVI|T34|T28|P51|SPIT|YK52|EXTR|CAP|PITS|ZLIN|G115|S260|TOBA|TAMP|DR40|DV20|BW6|ULAC|COL\d|VL3|LNC\d|EVSS)/],
 ];
+export const SHAPE_EXTENT = {"narrow": 0.834, "wide": 0.969, "quad": 0.975, "tailjet": 0.744, "bizjet": 0.634, "twinprop": 0.683, "quadprop": 0.975, "single": 0.569, "highwing": 0.612, "fighter": 0.75, "drone": 0.797, "heli": 0.692, "glider": 0.829, "balloon": 0.305, "ground": 0.438};
 export const CATEGORY_SHAPES = {"A1": "single", "A2": "bizjet", "A3": "narrow", "A4": "narrow", "A5": "wide", "A6": "fighter", "A7": "heli", "B1": "glider", "B2": "balloon", "B4": "highwing", "B6": "drone", "C1": "ground", "C2": "ground", "C3": "ground"};
 
 const SIZE = 80;
@@ -54,6 +55,28 @@ export function addAircraftImages(map) {
     ctx.fill(new Path2D(d), 'nonzero');
     map.addImage(id, ctx.getImageData(0, 0, SIZE, SIZE), { sdf: true, pixelRatio: 2 });
   }
+}
+
+/** Four corner brackets, the military marker. White SDF so the map can tint it amber. */
+export function addBracketImage(map) {
+  if (map.hasImage('mil-brackets')) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = SIZE;
+  canvas.height = SIZE;
+  const ctx = canvas.getContext('2d');
+  const m = 6, l = 20;
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 6;
+  ctx.lineCap = 'round';
+  for (const [sx, sy] of [[0, 0], [1, 0], [1, 1], [0, 1]]) {
+    const x = sx ? SIZE - m : m, y = sy ? SIZE - m : m, dx = sx ? -l : l, dy = sy ? -l : l;
+    ctx.beginPath();
+    ctx.moveTo(x, y + dy);
+    ctx.lineTo(x, y);
+    ctx.lineTo(x + dx, y);
+    ctx.stroke();
+  }
+  map.addImage('mil-brackets', ctx.getImageData(0, 0, SIZE, SIZE), { sdf: true, pixelRatio: 2 });
 }
 
 /** The silhouette name for an aircraft: by ICAO type code, then ADS-B category, then a generic jet. */
