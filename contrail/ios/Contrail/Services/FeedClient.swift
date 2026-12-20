@@ -38,6 +38,7 @@ enum FeedClient {
 
     /// Every aircraft worldwide currently squawking `code`, from adsb.fi's open data API.
     static func squawk(_ code: String) async throws -> [Aircraft] {
+        await FiPacer.shared.turn()
         guard let url = URL(string: "https://opendata.adsb.fi/api/v2/sqk/\(code)") else { throw URLError(.badURL) }
         return try Parsers.readsb(try await get(url), source: "adsbfi")
     }
@@ -91,6 +92,51 @@ enum FeedClient {
     }
 
     /// Origin and destination from the adsbdb.com route database.
+    /// Status and body, without treating 404 as an error (adsbdb answers 404 for "unknown").
+    private static func fetchStatus(_ url: URL) async throws -> (Data, Int) {
+        let (data, response) = try await session.data(from: url)
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    struct LookupError: Error { var status: Int }
+
+    /// adsbdb's aircraft registry, by hex or registration. Nil when the aircraft is unknown; throws when unreachable.
+    static func aircraftInfo(_ q: String) async throws -> AircraftInfo? {
+        guard let url = URL(string: "https://api.adsbdb.com/v0/aircraft/\(q.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? q)") else { return nil }
+        let (data, status) = try await fetchStatus(url)
+        if status == 404 { return nil }
+        guard status == 200 else { throw LookupError(status: status) }
+        return Parsers.adsbdbAircraft(data)
+    }
+
+    /// adsbdb's route database, by IATA (UA123) or ICAO (UAL123) flight number. Nil when unknown.
+    static func flightInfo(_ q: String) async throws -> FlightInfo? {
+        guard let url = URL(string: "https://api.adsbdb.com/v0/callsign/\(q)") else { return nil }
+        let (data, status) = try await fetchStatus(url)
+        if status == 404 { return nil }
+        guard status == 200 else { throw LookupError(status: status) }
+        return Parsers.adsbdbFlight(data)
+    }
+
+    enum LiveKind: String { case hex, callsign, registration }
+
+    /// The aircraft's live position anywhere in the world from adsb.fi, or an empty list. Waits its adsb.fi turn.
+    static func live(_ kind: LiveKind, _ value: String) async throws -> [Aircraft] {
+        await FiPacer.shared.turn()
+        let v = kind == .hex ? value.lowercased() : value.uppercased()
+        guard let url = URL(string: "https://opendata.adsb.fi/api/v2/\(kind.rawValue)/\(v)") else { return [] }
+        let (data, status) = try await fetchStatus(url)
+        if status == 404 { return [] }
+        if status == 429 { await FiPacer.shared.backOff(10) }
+        guard status == 200 else { throw LookupError(status: status) }
+        let list = try Parsers.readsb(data, source: "adsbfi")
+        switch kind {
+        case .hex: return list.filter { $0.hex == v }
+        case .callsign: return list.filter { $0.flight?.uppercased() == v }
+        case .registration: return list.filter { $0.reg?.uppercased().replacingOccurrences(of: "-", with: "") == v.replacingOccurrences(of: "-", with: "") }
+        }
+    }
+
     static func route(callsign: String, near c: CLLocationCoordinate2D) async -> Route? {
         // adsbdb.com route database (adsb.lol's route service stopped answering in late 2026).
         let cs = callsign.trimmingCharacters(in: .whitespaces).uppercased()

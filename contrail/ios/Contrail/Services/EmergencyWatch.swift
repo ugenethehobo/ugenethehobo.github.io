@@ -52,8 +52,7 @@ final class EmergencyWatch {
     func check() async {
         var lists: [[Aircraft]] = []
         var errors = 0
-        for (i, sq) in Self.squawks.enumerated() {
-            if i > 0 { try? await Task.sleep(for: .milliseconds(1100)) }
+        for sq in Self.squawks {
             do { lists.append(try await FeedClient.squawk(sq)) } catch { errors += 1 }
         }
         failed = errors == Self.squawks.count

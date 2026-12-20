@@ -46,6 +46,24 @@ page address.
 
 Hosted on Vercel at **https://contrail-ruddy.vercel.app** (project `contrail`, Root Directory `contrail`).
 
+### Aircraft icons
+
+Each aircraft is drawn with a silhouette that matches its type, to scale: narrow-body, wide-body and
+four-engine jets, rear-engine jets, business jets, twin and four-engine turboprops, low and high-wing singles,
+helicopters, fighters, drones, gliders, balloons and ground vehicles. The type comes from the ICAO type code
+(A320, B77W, C172…), or the ADS-B category when there isn't one. Military aircraft get a thin amber outline.
+The shapes and the type table are generated for both apps by `tools/make_icons.py`; edit that file and run
+`python3 contrail/tools/make_icons.py` to change them.
+
+### Saved aircraft and flights
+
+The star opens your saved list. Add a registration (N29981), flight number (UA123 or UAL123) or hex code,
+or tap **Save** on any flight. What you type is checked against adsbdb.com's aircraft registry and route
+database, then live tracking, so it works for aircraft that aren't flying right now and rejects ones that
+don't exist. Saved items are checked about once a minute anywhere in the world through the relay's
+`/api/lookup` (adsb.fi), and you get an alert when one takes off or lands. When tracking stops low and
+descending, Contrail says it has probably landed. Alerts only arrive while the page or app is open.
+
 ### Emergency alerts
 
 The bell above the map controls lists every aircraft in the world squawking 7700 (general emergency),
@@ -68,7 +86,7 @@ repo with Root Directory `contrail/relay`; pushes to `master` deploy production)
 6. Put the relay address in `js/config.js` (`relayUrl`).
 
 Endpoints: `/api/aircraft?lat=&lon=&dist=&sources=`, `/api/find?q=`, `/api/trace?hex=`, `/api/route?callsign=&lat=&lon=`,
-`/api/photo?hex=`, `/api/emergencies`, `/api/sources`. Responses are cached at Vercel's edge for a few seconds so the
+`/api/photo?hex=`, `/api/emergencies`, `/api/lookup?hex=|callsign=|reg=`, `/api/sources`. Responses are cached at Vercel's edge for a few seconds so the
 community networks see few calls.
 
 Tests: `cd contrail/relay && npm test`.

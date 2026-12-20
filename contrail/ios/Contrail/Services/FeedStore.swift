@@ -62,9 +62,6 @@ final class FeedStore {
     var receiverURL = UserDefaults.standard.string(forKey: "receiverURL") ?? "" {
         didSet { UserDefaults.standard.set(receiverURL, forKey: "receiverURL") }
     }
-    var saved: [String: String] = (UserDefaults.standard.dictionary(forKey: "saved") as? [String: String]) ?? [:] {
-        didSet { UserDefaults.standard.set(saved, forKey: "saved") }
-    }
 
     // Map viewport, set by the map view
     var center = CLLocationCoordinate2D(latitude: UserDefaults.standard.object(forKey: "lat") as? Double ?? 40.7,
@@ -196,22 +193,22 @@ final class FeedStore {
         tileLoop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                let started = Date()
-                var wait: TimeInterval = 1.25
+                var wait: TimeInterval = 0
                 if self.wide, let fi = FeedSource.all.first(where: { $0.id == "adsbfi" }) {
                     let tiles = Self.tiles(center: self.center, radiusNm: self.radiusNm)
                     self.tileSweep = Double(tiles.count) * 1.25
                     // Never-fetched tiles first (nearest first), then the one refreshed longest ago.
                     if let next = tiles.min(by: { (self.tileAge[$0.key] ?? .distantPast) < (self.tileAge[$1.key] ?? .distantPast) }) {
+                        await FiPacer.shared.turn() // shared with saved-item and emergency checks
                         let (_, list, st) = await FeedClient.fetch(fi, lat: next.lat, lon: next.lon, dist: FeedSource.maxDistanceNm, receiverURL: "")
-                        if st.ok { self.tileAge[next.key] = .now } else { wait = 5 }
+                        if st.ok { self.tileAge[next.key] = .now } else { wait = 5; await FiPacer.shared.backOff(5) }
                         self.status["adsbfi"] = st
                         self.ingest(list)
                     }
                 } else {
                     wait = 1
                 }
-                try? await Task.sleep(for: .seconds(max(0.1, wait - Date().timeIntervalSince(started))))
+                try? await Task.sleep(for: .seconds(max(0.05, wait)))
             }
         }
     }
@@ -284,10 +281,6 @@ final class FeedStore {
     }
 
     // MARK: Details
-
-    func toggleSaved(_ a: Aircraft) {
-        if saved[a.hex] != nil { saved[a.hex] = nil } else { saved[a.hex] = a.title }
-    }
 
     func loadDetails(for a: Aircraft) async {
         if let flight = a.flight, routes[flight] == nil {

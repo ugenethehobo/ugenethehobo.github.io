@@ -174,6 +174,26 @@ enum Parsers {
         }
     }
 
+    /// adsbdb's aircraft registry entry. Nil for "unknown aircraft".
+    static func adsbdbAircraft(_ data: Data) -> AircraftInfo? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let resp = obj["response"] as? [String: Any], let a = resp["aircraft"] as? [String: Any],
+              let hex = a["mode_s"] as? String, !hex.isEmpty else { return nil }
+        let desc = [a["manufacturer"] as? String, a["type"] as? String].compactMap { $0 }.joined(separator: " ")
+        return AircraftInfo(hex: hex.lowercased(), reg: a["registration"] as? String, type: a["icao_type"] as? String,
+                            desc: desc.isEmpty ? nil : desc, owner: a["registered_owner"] as? String)
+    }
+
+    /// adsbdb's flight entry: the ICAO callsign, airline and route. Nil for "unknown callsign".
+    static func adsbdbFlight(_ data: Data) -> FlightInfo? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let resp = obj["response"] as? [String: Any], let fr = resp["flightroute"] as? [String: Any] else { return nil }
+        let icao = (fr["callsign_icao"] as? String) ?? (fr["callsign"] as? String) ?? ""
+        guard !icao.isEmpty else { return nil }
+        return FlightInfo(icao: icao, iata: fr["callsign_iata"] as? String,
+                          airline: (fr["airline"] as? [String: Any])?["name"] as? String, route: adsbdbRoute(data))
+    }
+
     static func adsbdbRoute(_ data: Data) -> Route? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let resp = obj["response"] as? [String: Any],

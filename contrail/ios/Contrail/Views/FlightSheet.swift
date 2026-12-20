@@ -4,7 +4,9 @@ import Charts
 /// Flight details. At the small detent it shows the header and key numbers; pulled up, everything.
 struct FlightSheet: View {
     @Environment(FeedStore.self) private var store
+    @Environment(WatchStore.self) private var watch
     @Binding var detent: PresentationDetent
+    @State private var saveChoices: [WatchItem] = []
 
     var body: some View {
         Group {
@@ -143,16 +145,23 @@ struct FlightSheet: View {
     }
 
     private func actions(_ a: Aircraft) -> some View {
-        let saved = store.saved[a.hex] != nil
+        let saved = watch.isSaved(a)
         return HStack(spacing: 10) {
             Button { store.following.toggle() } label: {
                 Text(store.following ? "Following" : "Follow").frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(GlowButtonStyle(primary: !store.following))
-            Button { store.toggleSaved(a) } label: {
+            Button { saveChoices = watch.candidates(for: a) } label: {
                 Label(saved ? "Saved" : "Save", systemImage: saved ? "star.fill" : "star").frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(GlowButtonStyle(primary: false))
+            .confirmationDialog("Save", isPresented: Binding(get: { !saveChoices.isEmpty }, set: { if !$0 { saveChoices = [] } }), titleVisibility: .hidden) {
+                ForEach(saveChoices) { c in
+                    Button(c.kind == .flight ? "Save flight \(c.label)" : "Save aircraft \(c.label)") { watch.add(c) }
+                }
+            } message: {
+                Text("Saved aircraft and flights alert you when they take off or land.")
+            }
             ShareLink(item: URL(string: "https://ugenethehobo.github.io/contrail/#hex=\(a.hex)&lat=\(a.lat)&lon=\(a.lon)&z=8")!,
                       subject: Text(a.title), message: Text("\(a.title) on Contrail")) {
                 Text("Share").frame(maxWidth: .infinity, minHeight: 44)
