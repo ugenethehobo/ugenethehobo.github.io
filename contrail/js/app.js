@@ -3,7 +3,7 @@ import { CONFIG } from './config.js';
 import { BASEMAPS, basemapById, styleFor, isLight, weatherTiles } from './basemaps.js';
 import { addAircraftImages, shapeFor } from './icons.js';
 import { ALT_STOPS, fmt, airlineFor, isAirliner, isHeli, isEmergency, EMERGENCY_TEXT, distanceNm, predict, esc, greatCircle } from './format.js';
-import { fetchTrace } from '../relay/lib/trace.js';
+import { lookupRoute, routePlausible } from '../relay/lib/routes.js';
 import { SOURCES, fetchAll, findAircraft, MAX_DIST_NM } from '../relay/lib/sources.js';
 import { fromReadsb, mergeAircraft } from '../relay/lib/normalize.js';
 
@@ -34,7 +34,6 @@ const state = {
   lastPoll: 0,
   routes: new Map(),
   photos: new Map(),
-  traces: new Map(), // hex -> 'loading' | 'none' | 'done'
 };
 
 const FILTERS = [
@@ -374,7 +373,6 @@ function select(hex, fly = false) {
   render(true);
   loadRoute(a);
   loadPhoto(a);
-  loadTrace(a);
 }
 
 function buildCard(a) {
@@ -443,18 +441,10 @@ async function loadRoute(a) {
   if (!a.flight || state.routes.has(a.flight)) return;
   state.routes.set(a.flight, null);
   try {
-    let j;
-    if (state.relay) {
-      const r = await fetch(`${state.relay}/api/route?callsign=${encodeURIComponent(a.flight)}&lat=${a.lat}&lon=${a.lon}`);
-      j = await r.json();
-    } else {
-      const r = await fetch('https://api.adsb.lol/api/0/routeset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planes: [{ callsign: a.flight, lat: a.lat, lng: a.lon }] }) });
-      const [hit] = await r.json();
-      j = hit && hit._airports && hit._airports.length >= 2
-        ? { route: hit._airport_codes_iata, airports: hit._airports.map((p) => ({ iata: p.iata, icao: p.icao, name: p.name, city: p.location, lat: p.lat, lon: p.lon })) }
-        : { route: null };
-    }
-    state.routes.set(a.flight, j && j.route ? j : null);
+    // adsbdb.com answers browsers directly, so this works with or without the relay.
+    const r = await lookupRoute(a.flight);
+    if (r) r.plausible = routePlausible(r, a.lat, a.lon);
+    state.routes.set(a.flight, r);
   } catch {
     state.routes.set(a.flight, null);
   }
@@ -462,30 +452,8 @@ async function loadRoute(a) {
   if (cur && cur.flight === a.flight) renderRoute(cur);
 }
 
-// The full track flown so far, from the networks' history files. Fetched by the browser,
-// since those hosts refuse Vercel's servers. If none answers, the trail starts where we first saw the plane.
-async function loadTrace(a) {
-  if (!/^[0-9a-f]{6}$/.test(a.hex) || state.traces.has(a.hex)) return;
-  state.traces.set(a.hex, 'loading');
-  let t;
-  try {
-    t = await fetchTrace(a.hex, { timeout: 5000 });
-  } catch {
-    t = { points: [] };
-  }
-  const cur = state.aircraft.get(a.hex);
-  if (!cur || !t.points.length) {
-    state.traces.set(a.hex, 'none');
-    return;
-  }
-  const lastTs = t.points[t.points.length - 1][3];
-  // Keep our own newer points after the history ends.
-  const newer = cur.trail.filter((p) => p[3] && p[3] > lastTs);
-  cur.trail = [...t.points, ...newer];
-  state.traces.set(a.hex, 'done');
-  render(true);
-}
-
+// No free network shares a flight's past track with other sites, so the part flown before Contrail first saw
+// the plane is drawn as an estimate: the great circle from the origin airport to where our trail begins.
 let airportMarkers = [];
 let routeKey = '';
 
@@ -494,8 +462,9 @@ function renderRouteLine() {
   if (!src) return;
   const a = state.selected && state.aircraft.get(state.selected);
   const r = a && a.flight && state.routes.get(a.flight);
-  const o = r && r.airports && r.airports[0];
-  const d = r && r.airports && r.airports[r.airports.length - 1];
+  const ok = r && r.airports && r.plausible !== false;
+  const o = ok && r.airports[0];
+  const d = ok && r.airports[r.airports.length - 1];
   const feats = [];
   if (a && a._pos && o && d && o.lat != null && d.lat != null) {
     const pos = a._pos;
@@ -542,6 +511,10 @@ function renderRoute(a) {
   }
   const o = r.airports[0];
   const d = r.airports[r.airports.length - 1];
+  if (r.plausible === false) {
+    el.innerHTML = `<div class="fine" style="margin:0">Route on file is ${esc(o.iata || o.icao)} → ${esc(d.iata || d.icao)}, but this aircraft isn't on it, so it may be out of date.</div>`;
+    return;
+  }
   let pct = 0;
   let left = '';
   if (o.lat != null && d.lat != null) {

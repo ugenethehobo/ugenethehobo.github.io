@@ -1,4 +1,5 @@
 import Foundation
+import CoreLocation
 
 /// Decoders for each source's JSON, producing `Aircraft`. Mirrors relay/lib/normalize.js.
 enum Parsers {
@@ -157,5 +158,22 @@ enum Parsers {
             }
         }
         return Array(byHex.values)
+    }
+
+    /// adsbdb.com /v0/callsign response: { response: { flightroute: { origin: {...}, destination: {...} } } }
+    static func adsbdbRoute(_ data: Data) -> Route? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let resp = obj["response"] as? [String: Any],
+              let fr = resp["flightroute"] as? [String: Any],
+              let o = fr["origin"] as? [String: Any], let d = fr["destination"] as? [String: Any] else { return nil }
+        func airport(_ a: [String: Any]) -> Route.Airport {
+            let code = (a["iata_code"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (a["icao_code"] as? String) ?? "?"
+            var coord: CLLocationCoordinate2D?
+            if let lat = (a["latitude"] as? NSNumber)?.doubleValue, let lon = (a["longitude"] as? NSNumber)?.doubleValue {
+                coord = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+            }
+            return Route.Airport(code: code, city: a["municipality"] as? String, coordinate: coord)
+        }
+        return Route(origin: airport(o), destination: airport(d))
     }
 }

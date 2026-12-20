@@ -69,23 +69,13 @@ enum FeedClient {
         return Parsers.merge(lists)
     }
 
-    /// Origin and destination from the adsb.lol route database.
+    /// Origin and destination from the adsbdb.com route database.
     static func route(callsign: String, near c: CLLocationCoordinate2D) async -> Route? {
-        guard let url = URL(string: "https://api.adsb.lol/api/0/routeset") else { return nil }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["planes": [["callsign": callsign, "lat": c.latitude, "lng": c.longitude]]])
-        guard let (data, _) = try? await session.data(for: req),
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-              let hit = arr.first, let airports = hit["_airports"] as? [[String: Any]], airports.count >= 2 else { return nil }
-        func airport(_ a: [String: Any]) -> Route.Airport {
-            let code = (a["iata"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (a["icao"] as? String) ?? "?"
-            var coord: CLLocationCoordinate2D?
-            if let lat = (a["lat"] as? NSNumber)?.doubleValue, let lon = (a["lon"] as? NSNumber)?.doubleValue { coord = .init(latitude: lat, longitude: lon) }
-            return .init(code: code, city: a["location"] as? String, coordinate: coord)
-        }
-        return Route(origin: airport(airports[0]), destination: airport(airports[airports.count - 1]))
+        // adsbdb.com route database (adsb.lol's route service stopped answering in late 2026).
+        let cs = callsign.trimmingCharacters(in: .whitespaces).uppercased()
+        guard !cs.isEmpty, let url = URL(string: "https://api.adsbdb.com/v0/callsign/\(cs)"),
+              let data = try? await get(url) else { return nil }
+        return Parsers.adsbdbRoute(data)
     }
 
     /// One photo from Planespotters.net, with the photographer's credit.

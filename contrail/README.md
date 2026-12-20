@@ -22,7 +22,7 @@ with dark, street, light, satellite and FAA aviation-chart base maps.
 | Your own receiver (tar1090 / readsb) | only over https | – | ✓ on your Wi-Fi |
 
 Aircraft are merged by ICAO hex code; the newest position wins and the flight card says which
-networks saw it. Routes come from the adsb.lol route database, photos from Planespotters.net
+networks saw it. Routes come from the adsbdb.com route database, photos from Planespotters.net
 (credited), weather radar from RainViewer.
 
 Browsers only let a page call another site when that site allows it, so in direct mode some

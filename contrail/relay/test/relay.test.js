@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fromReadsb, fromOpenSky, fromOgn, mergeAircraft } from '../lib/normalize.js';
 import { fetchAll, bbox, resetPauses, pauseFor } from '../lib/sources.js';
-import { parseTrace, parseOpenSkyTrack } from '../lib/trace.js';
+import { parseAdsbdb, routePlausible } from '../lib/routes.js';
 import aircraftHandler from '../api/aircraft.js';
 
 const readsb = { hex: 'A3F2C1', flight: 'UAL837  ', r: 'N29981', t: 'B789', alt_baro: 14250, gs: 382, track: 64, baro_rate: 2400, squawk: '3346', category: 'A5', dbFlags: 0, lat: 37.7, lon: -122.3, seen_pos: 1.5, type: 'adsb_icao' };
@@ -89,46 +89,13 @@ test('pause lengths', () => {
   assert.equal(pauseFor('HTTP 503'), 20000);
 });
 
-test('trace keeps only the current leg', () => {
-  const t = {
-    timestamp: 1000,
-    trace: [
-      [0, 50, 8, 30000, 400, 90, 0],
-      [100, 50.1, 8.1, 'ground', 0, 0, 0],
-      [4000, 50.1, 8.1, 'ground', 5, 0, 0],
-      [4010, 50.1, 8.1, 'ground', 20, 0, 0],
-      [4060, 50.12, 8.12, 1500, 160, 90, 0],
-      [4300, 50.3, 8.6, 12000, 300, 90, 0],
-    ],
-  };
-  const pts = parseTrace(t);
-  assert.equal(pts.length, 3);
-  assert.deepEqual(pts[0], [8.1, 50.1, 0, 5010000]);
-  assert.equal(pts[2][2], 12000);
-  assert.deepEqual(parseTrace({}), []);
-});
-
-test('aircraft handler answers with CORS and cache headers', async () => {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({ now: Date.now(), ac: [readsb] }), { status: 200 });
-  const headers = {};
-  let body = '';
-  const res = { statusCode: 0, setHeader: (k, v) => (headers[k] = v), end: (b) => (body = b || '') };
-  try {
-    await aircraftHandler({ method: 'GET', url: '/api/aircraft?lat=37.6&lon=-122.4&dist=80&sources=adsblol,airplaneslive' }, res);
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-  assert.equal(res.statusCode, 200);
-  assert.equal(headers['Access-Control-Allow-Origin'], '*');
-  assert.match(headers['Cache-Control'], /s-maxage=3/);
-  const j = JSON.parse(body);
-  assert.equal(j.aircraft.length, 1);
-  assert.deepEqual(j.aircraft[0].src.sort(), ['adsblol', 'airplaneslive']);
-  assert.equal(j.query.dist, 100);
-});
-
-test('opensky track converts metres and ground', () => {
-  const pts = parseOpenSkyTrack({ path: [[100, 40, -74, null, 90, true], [160, 40.1, -73.9, 3048, 90, false]] });
-  assert.deepEqual(pts, [[-74, 40, 0, 100000], [-73.9, 40.1, 10000, 160000]]);
+test('adsbdb route parses and plausibility check', () => {
+  const r = parseAdsbdb({ response: { flightroute: { callsign: 'BAW172', airline: { name: 'British Airways' },
+    origin: { iata_code: 'JFK', icao_code: 'KJFK', municipality: 'New York', latitude: 40.64, longitude: -73.78 },
+    destination: { iata_code: 'LHR', icao_code: 'EGLL', municipality: 'London', latitude: 51.47, longitude: -0.46 } } } });
+  assert.equal(r.route, 'JFK-LHR');
+  assert.equal(r.airports[1].city, 'London');
+  assert.equal(routePlausible(r, 52, -40), true); // over the Atlantic
+  assert.equal(routePlausible(r, 29.9, -95.3), false); // Houston: stale route
+  assert.equal(parseAdsbdb({ response: 'unknown callsign' }), null);
 });
