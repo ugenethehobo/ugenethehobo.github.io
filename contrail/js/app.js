@@ -300,7 +300,8 @@ function render(force = false) {
     feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] },
       properties: { hex: a.hex, icon: shapeFor(a), track: a.track ?? 0, alt: a.ground ? 0 : a.alt ?? 0, sel, emg, z: sel ? 3 : emg ? 2 : (a.alt ?? 0) / 100000 } });
     if ((sel || state.allTrails) && a.trail.length) {
-      const pts = [...a.trail, [lon, lat, a.alt ?? 0]];
+      const pts = unwrapLine([...a.trail, [lon, lat, a.alt ?? 0]]);
+      if (sel) a._trailStart = pts[0];
       for (let i = 1; i < pts.length; i++) {
         trails.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: [pts[i - 1].slice(0, 2), pts[i].slice(0, 2)] }, properties: { alt: pts[i][2], sel } });
       }
@@ -491,7 +492,7 @@ function renderRouteLine() {
   const feats = [];
   if (a && a._pos && o && d && o.lat != null && d.lat != null) {
     const pos = a._pos;
-    const first = a.trail && a.trail.length ? a.trail[0] : pos;
+    const first = a._trailStart || pos;
     // Origin to the start of our track, if the track does not already begin near the origin.
     if (distanceNm(o.lat, o.lon, first[1], first[0]) > 8) {
       feats.push({ type: 'Feature', properties: { part: 'flown' }, geometry: { type: 'LineString', coordinates: unwrapTo(greatCircle([o.lon, o.lat], [first[0], first[1]]), first[0], true) } });
@@ -515,6 +516,17 @@ function renderRouteLine() {
     el.innerHTML = `<i></i><span class="mono">${esc(ap.iata || ap.icao || '')}</span>`;
     airportMarkers.push(new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([ap.lon, ap.lat]).addTo(map));
   }
+}
+
+// Keep a track's longitudes continuous across ±180° (working back from its newest point, which is the plane),
+// so a flight crossing the date line is drawn the short way instead of around the world.
+function unwrapLine(pts) {
+  const out = pts.map((p) => p.slice());
+  for (let i = out.length - 2; i >= 0; i--) {
+    while (out[i][0] - out[i + 1][0] > 180) out[i][0] -= 360;
+    while (out[i + 1][0] - out[i][0] > 180) out[i][0] += 360;
+  }
+  return out;
 }
 
 // Shift a line by whole turns of 360° so it meets the plane's track (which uses the map's longitudes).

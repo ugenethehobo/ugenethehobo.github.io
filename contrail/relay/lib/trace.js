@@ -6,6 +6,8 @@
 
 const GAP_S = 25 * 60; // a gap this long means a new flight
 
+const isLow = (p) => p[3] === 'ground' || !Number.isFinite(p[3]) || p[3] < 8000;
+
 // Returns [[lon, lat, altFt, tsMs], ...] for the current leg, oldest first.
 export function parseTrace(j) {
   if (!j || !Array.isArray(j.trace)) return [];
@@ -14,7 +16,8 @@ export function parseTrace(j) {
   for (let i = 1; i < j.trace.length; i++) {
     const p = j.trace[i];
     const prev = j.trace[i - 1];
-    if ((Number(p[6]) & 2) || p[0] - prev[0] > GAP_S) start = i;
+    // A long gap with the plane cruising at both ends is just an area without receivers (oceans), not a new flight.
+    if ((Number(p[6]) & 2) || (p[0] - prev[0] > GAP_S && (isLow(prev) || isLow(p)))) start = i;
     else if (prev[3] === 'ground' && p[3] !== 'ground') start = i - 1; // take-off: keep the runway point
   }
   const out = [];

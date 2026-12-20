@@ -119,3 +119,13 @@ test('trace keeps only the current leg', () => {
   assert.equal(pts[2][2], 12000);
   assert.deepEqual(parseTrace({}), []);
 });
+
+test('trace keeps an oceanic gap inside one flight', () => {
+  const t = { timestamp: 0, trace: [
+    [0, 14.5, 121, 'ground', 0, 0, 0], [60, 14.6, 121.1, 1000, 160, 40, 0], [600, 20, 125, 33000, 480, 40, 0],
+    [30000, 54, -135.7, 37000, 500, 80, 1], [31000, 50, -120, 37000, 500, 90, 0],
+  ] };
+  const pts = parseTrace(t);
+  assert.equal(pts.length, 5);
+  assert.equal(pts[0][2], 0);
+});
