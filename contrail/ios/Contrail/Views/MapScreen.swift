@@ -3,7 +3,9 @@ import SwiftUI
 /// The main screen: a full-bleed map with a slim search pill, a small control column and a floating tab pill.
 struct MapScreen: View {
     @Environment(FeedStore.self) private var store
+    @Environment(EmergencyWatch.self) private var alerts
     @State private var showLayers = false
+    @State private var showAlerts = false
     @State private var showSources = false
     @State private var showSaved = false
     @State private var locateTick = 0
@@ -33,7 +35,7 @@ struct MapScreen: View {
             tabPill
         }
         .animation(.easeOut(duration: 0.2), value: showLayers)
-        .sheet(isPresented: Binding(get: { store.selectedHex != nil && !showSources && !showSaved },
+        .sheet(isPresented: Binding(get: { store.selectedHex != nil && !showSources && !showSaved && !showAlerts },
                                     set: { if !$0 { store.select(nil) } })) {
             FlightSheet(detent: $detent)
                 .presentationDetents([.height(210), .large], selection: $detent)
@@ -44,10 +46,38 @@ struct MapScreen: View {
         }
         .sheet(isPresented: $showSources) { SourcesScreen() }
         .sheet(isPresented: $showSaved) { SavedScreen() }
+        .sheet(isPresented: $showAlerts) {
+            AlertsScreen { a in
+                showAlerts = false
+                store.add(a)
+                store.select(a.hex, fly: true)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationBackground(.ultraThinMaterial)
+        }
     }
 
     private var controls: some View {
         VStack(spacing: 0) {
+            Button { alerts.markSeen(); showAlerts = true } label: {
+                Image(systemName: alerts.list.isEmpty ? "bell" : "bell.badge")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(alerts.unseen > 0 ? Theme.red : Theme.text)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .overlay(alignment: .topTrailing) {
+                        if !alerts.list.isEmpty {
+                            Text("\(alerts.list.count)")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5).frame(minWidth: 16, minHeight: 16)
+                                .background(Theme.red, in: Capsule())
+                                .shadow(color: Theme.red.opacity(0.7), radius: 6)
+                                .offset(x: -4, y: 4)
+                        }
+                    }
+            }
+            .accessibilityLabel("Emergencies worldwide, \(alerts.list.count)")
             Button { showLayers.toggle() } label: { icon("square.3.layers.3d", on: showLayers) }
                 .accessibilityLabel("Map layers")
             Button { store.weather.toggle() } label: { icon("cloud.rain", on: store.weather) }

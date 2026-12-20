@@ -44,6 +44,15 @@ Settings live in `js/config.js`. Put the relay address in `relayUrl` once it is 
 in the page under **Data sources → Relay** (saved in your browser), or add `?relay=https://…` to the
 page address.
 
+Hosted on Vercel at **https://contrail-ruddy.vercel.app** (project `contrail`, Root Directory `contrail`).
+
+### Emergency alerts
+
+The bell above the map controls lists every aircraft in the world squawking 7700 (general emergency),
+7600 (radio failure) or 7500 (hijack code), from adsb.fi's open data API, checked every minute.
+Tap one to fly to it. Turn on **Notify me** to get a browser notification (web) or a phone notification (iOS)
+when a new one appears. Data from [adsb.fi](https://adsb.fi), personal non-commercial use.
+
 ## Relay on Vercel
 
 Deployed at **https://contrail-relay.vercel.app** (Vercel project `contrail-relay`, linked to this
@@ -59,7 +68,7 @@ repo with Root Directory `contrail/relay`; pushes to `master` deploy production)
 6. Put the relay address in `js/config.js` (`relayUrl`).
 
 Endpoints: `/api/aircraft?lat=&lon=&dist=&sources=`, `/api/find?q=`, `/api/trace?hex=`, `/api/route?callsign=&lat=&lon=`,
-`/api/photo?hex=`, `/api/sources`. Responses are cached at Vercel's edge for a few seconds so the
+`/api/photo?hex=`, `/api/emergencies`, `/api/sources`. Responses are cached at Vercel's edge for a few seconds so the
 community networks see few calls.
 
 Tests: `cd contrail/relay && npm test`.

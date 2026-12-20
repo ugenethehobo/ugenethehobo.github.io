@@ -161,6 +161,19 @@ enum Parsers {
     }
 
     /// adsbdb.com /v0/callsign response: { response: { flightroute: { origin: {...}, destination: {...} } } }
+    /// The relay's /api/trace reply: points of [lon, lat, alt (0 on the ground, or null), ms since 1970].
+    static func trace(_ data: Data) -> [TrailPoint] {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let pts = obj["points"] as? [[Any]] else { return [] }
+        var last: Double = 0
+        return pts.compactMap { p in
+            guard p.count >= 4, let lon = p[0] as? Double, let lat = p[1] as? Double, let ms = (p[3] as? NSNumber)?.doubleValue
+            else { return nil }
+            if let a = (p[2] as? NSNumber)?.doubleValue { last = a }
+            return TrailPoint(coordinate: .init(latitude: lat, longitude: lon), alt: last, time: Date(timeIntervalSince1970: ms / 1000))
+        }
+    }
+
     static func adsbdbRoute(_ data: Data) -> Route? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let resp = obj["response"] as? [String: Any],

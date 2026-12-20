@@ -80,6 +80,9 @@ final class FeedStore {
 
     private var loop: Task<Void, Never>?
     private var polling = false
+    /// Aircraft whose real track has been asked for this session.
+    private var traced: Set<String> = []
+    private var tracesPausedUntil = Date.distantPast
     private let staleSeconds: Double = 75
 
     var selected: Aircraft? { selectedHex.flatMap { aircraft[$0] } }
@@ -161,7 +164,7 @@ final class FeedStore {
                 // not moved enough to add a point
             } else {
                 t.append(TrailPoint(coordinate: a.coordinate, alt: a.alt ?? 0, time: now))
-                if t.count > 400 { t.removeFirst(t.count - 400) }
+                if t.count > 3000 { t.removeFirst(t.count - 3000) }
             }
             trails[a.hex] = t
         }
@@ -220,6 +223,24 @@ final class FeedStore {
         if let flight = a.flight, routes[flight] == nil {
             routes[flight] = .some(nil)
             routes[flight] = await FeedClient.route(callsign: flight, near: a.coordinate)
+        }
+        if !traced.contains(a.hex), a.hex.count == 6, !a.hex.hasPrefix("~"), Date.now >= tracesPausedUntil {
+            traced.insert(a.hex)
+            do {
+                let pts = try await FeedClient.trace(hex: a.hex)
+                if !pts.isEmpty {
+                    let end = pts.last!.time
+                    trails[a.hex] = pts + (trails[a.hex] ?? []).filter { $0.time > end }
+                    revision += 1
+                }
+            } catch {
+                // Quota used up or the relay is unreachable: allow another try in a minute.
+                if (error as? URLError)?.userInfo[NSLocalizedDescriptionKey] as? String == "HTTP 429" {
+                    tracesPausedUntil = .now.addingTimeInterval(600)
+                }
+                let hex = a.hex
+                Task { try? await Task.sleep(for: .seconds(60)); traced.remove(hex) }
+            }
         }
         if photos[a.hex] == nil, a.hex.count == 6 {
             photos[a.hex] = .some(nil)

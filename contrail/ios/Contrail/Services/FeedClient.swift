@@ -21,6 +21,27 @@ enum FeedClient {
         return data
     }
 
+    /// Contrail's relay on Vercel. Only used for flight history, which adsb.lol doesn't serve to apps directly.
+    static let relayURL = "https://contrail-relay.vercel.app"
+
+    /// The aircraft's real track for its current flight, oldest first. Empty when none is stored.
+    static func trace(hex: String) async throws -> [TrailPoint] {
+        guard let url = URL(string: "\(relayURL)/api/trace?hex=\(hex)") else { throw URLError(.badURL) }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 15
+        let (data, response) = try await session.data(for: req)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
+        }
+        return Parsers.trace(data)
+    }
+
+    /// Every aircraft worldwide currently squawking `code`, from adsb.fi's open data API.
+    static func squawk(_ code: String) async throws -> [Aircraft] {
+        guard let url = URL(string: "https://opendata.adsb.fi/api/v2/sqk/\(code)") else { throw URLError(.badURL) }
+        return try Parsers.readsb(try await get(url), source: "adsbfi")
+    }
+
     static func fetch(_ s: FeedSource, lat: Double, lon: Double, dist: Int, receiverURL: String) async -> (String, [Aircraft], SourceStatus) {
         let t0 = Date()
         do {
