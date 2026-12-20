@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#060b17">
+<title>Contrail · live flight tracker</title>
+<meta name="description" content="Live aircraft on a map, merged from every free ADS-B, MLAT and FLARM network.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5/dist/maplibre-gl.css">
+<link rel="stylesheet" href="css/app.css">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5/dist/maplibre-gl.js"></script>
+</head>
+<body>
+<div id="map" aria-label="Map of live aircraft"></div>
+
+<header class="topbar">
+  <form class="glass search" id="search" role="search" autocomplete="off">
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 16l20-8-8 14-2-6-10 0z"/><path d="M12 16l10-8"/></svg>
+    <span class="brand">Contrail</span>
+    <span class="divider" aria-hidden="true"></span>
+    <input id="q" type="search" placeholder="Search flight, registration, hex" aria-label="Search flight, registration or hex code" spellcheck="false">
+    <button type="button" class="ib" id="btn-filter" aria-label="Filters" aria-expanded="false" aria-controls="filter-menu">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+    </button>
+    <ul class="glass results" id="results" role="listbox" hidden></ul>
+  </form>
+  <button class="glass status mono" id="btn-sources" aria-expanded="false" aria-controls="sources-panel">
+    <span class="dot" id="status-dot"></span><span id="status-text">Connecting…</span>
+  </button>
+</header>
+
+<div class="glass popover" id="filter-menu" hidden>
+  <p class="pop-title">Show</p>
+  <div id="filters" role="radiogroup" aria-label="Aircraft filter"></div>
+</div>
+
+<div class="glass popover wide" id="layers-panel" hidden>
+  <p class="pop-title">Map</p>
+  <div class="basemaps" id="basemaps"></div>
+  <p class="pop-title">Overlays</p>
+  <label class="toggle-row"><span>Weather radar</span><input type="checkbox" id="ov-weather"><span class="switch" aria-hidden="true"></span></label>
+  <label class="toggle-row"><span>Trails for all aircraft</span><input type="checkbox" id="ov-trails"><span class="switch" aria-hidden="true"></span></label>
+  <label class="toggle-row"><span>Callsign labels</span><input type="checkbox" id="ov-labels"><span class="switch" aria-hidden="true"></span></label>
+  <p class="fine">Aviation charts cover the United States only and are not for navigation.</p>
+</div>
+
+<section class="glass popover wide" id="sources-panel" hidden aria-labelledby="sources-title">
+  <p class="pop-title" id="sources-title">Data sources</p>
+  <div id="sources-list"></div>
+  <p class="pop-title">Your receiver</p>
+  <label class="field"><span>tar1090 / readsb address</span><input id="rx-url" type="url" placeholder="http://192.168.1.40/tar1090" spellcheck="false"></label>
+  <p class="pop-title">Relay</p>
+  <label class="field"><span>Contrail relay address</span><input id="relay-url" type="url" placeholder="https://your-relay.vercel.app" spellcheck="false"></label>
+  <p class="fine" id="relay-note"></p>
+</section>
+
+<div class="glass controls" role="group" aria-label="Map controls">
+  <button class="ib" id="btn-layers" aria-label="Map layers" aria-expanded="false" aria-controls="layers-panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg></button>
+  <button class="ib" id="btn-weather" aria-label="Weather radar" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 1.5A3.5 3.5 0 0 0 7 18z"/></svg></button>
+  <button class="ib" id="btn-locate" aria-label="Show my location"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3L3 10.5l7.5 3 3 7.5L21 3z"/></svg></button>
+  <button class="ib" id="btn-zin" aria-label="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button class="ib" id="btn-zout" aria-label="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+</div>
+
+<aside class="glass card" id="card" hidden aria-live="polite" aria-labelledby="c-flight"></aside>
+
+<div class="glass legend" aria-hidden="true">
+  <div class="ramp"></div>
+  <div class="mono ticks"><span>0</span><span>10k</span><span>20k</span><span>30k</span><span>40k+ ft</span></div>
+</div>
+
+<div class="glass toast" id="toast" role="status" hidden></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

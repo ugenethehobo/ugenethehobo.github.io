@@ -1,0 +1,89 @@
+# Contrail
+
+A live flight tracker for iPhone and the web. It merges every free aircraft network into one map,
+with dark, street, light, satellite and FAA aviation-chart base maps.
+
+| Part | Where | What it is |
+| --- | --- | --- |
+| Web app | `contrail/` (this folder) | One static page, served by GitHub Pages at `https://ugenethehobo.github.io/contrail/` |
+| Relay | `contrail/relay/` | Small Vercel service that merges the sources for the web app |
+| iOS app | `contrail/ios/` | SwiftUI + MapLibre Xcode project, iOS 17+ |
+
+## Live sources (all free)
+
+| Source | Web (direct) | Web (relay) | iOS |
+| --- | --- | --- | --- |
+| adsb.lol | ✓ | ✓ | ✓ |
+| adsb.fi | if the site allows it | ✓ | ✓ |
+| airplanes.live | if the site allows it | ✓ | ✓ |
+| ADSB One | if the site allows it | ✓ | ✓ |
+| OpenSky Network | – | ✓ | ✓ |
+| Open Glider Network (FLARM) | – | ✓ | ✓ |
+| Your own receiver (tar1090 / readsb) | only over https | – | ✓ on your Wi-Fi |
+
+Aircraft are merged by ICAO hex code; the newest position wins and the flight card says which
+networks saw it. Routes come from the adsb.lol route database, photos from Planespotters.net
+(credited), weather radar from RainViewer.
+
+Browsers only let a page call another site when that site allows it, so in direct mode some
+networks may show "Not reachable". The relay has no such limit. The iOS app calls every
+network itself and does not need the relay.
+
+## Base maps
+
+Dark and Light (CARTO), Streets (OpenFreeMap), Satellite (Esri World Imagery), and FAA
+VFR Sectional, IFR Low and IFR High charts (US only, not for navigation). The iOS app uses the
+same tiles (`ios/Contrail/Map/Basemaps.swift`, `js/basemaps.js`).
+
+## Web app
+
+Nothing to build. Open `contrail/index.html` through any web server, or visit the GitHub Pages
+address once this branch is merged into the branch Pages serves.
+
+Settings live in `js/config.js`. Put the relay address in `relayUrl` once it is deployed, or set it
+in the page under **Data sources → Relay** (saved in your browser), or add `?relay=https://…` to the
+page address.
+
+## Relay on Vercel
+
+Deployed at **https://contrail-relay.vercel.app** (Vercel project `contrail-relay`, linked to this
+repo with Root Directory `contrail/relay`; pushes to `master` deploy production). To set up another copy:
+
+1. In Vercel, **Add New → Project**, import `ugenethehobo/ugenethehobo.github.io`.
+2. Set **Root Directory** to `contrail/relay`. Framework preset: **Other**. No build command.
+3. Deploy. The relay answers at `https://<project>.vercel.app/api`.
+4. Optional: a free OpenSky account raises its limits. Create an API client on opensky-network.org,
+   then add `OPENSKY_CLIENT_ID` and `OPENSKY_CLIENT_SECRET` as Vercel environment variables.
+5. Put the relay address in `js/config.js` (`relayUrl`).
+
+Endpoints: `/api/aircraft?lat=&lon=&dist=&sources=`, `/api/find?q=`, `/api/route?callsign=&lat=&lon=`,
+`/api/photo?hex=`, `/api/sources`. Responses are cached at Vercel's edge for a few seconds so the
+community networks see few calls.
+
+Tests: `cd contrail/relay && npm test`.
+
+## iOS app
+
+1. Open `contrail/ios/Contrail.xcodeproj` in Xcode 16 or newer. Xcode fetches the MapLibre package
+   on first open (File → Packages → Resolve Package Versions if it does not).
+2. Select the **Contrail** target → **Signing & Capabilities** → choose your Personal Team
+   (a free Apple ID works). If Xcode says the bundle ID is taken, change
+   `io.github.ugenethehobo.contrail` to anything unique.
+3. Pick your iPhone or a simulator and press Run. On a real iPhone with a free account, trust the
+   developer under **Settings → General → VPN & Device Management** the first time. Free-account
+   builds expire after 7 days; run again from Xcode to renew.
+
+If the project file ever gives trouble, `brew install xcodegen && cd contrail/ios && xcodegen`
+rebuilds it from `project.yml`.
+
+### Layout
+
+- `Services/FeedStore.swift`: app state and polling every 3 s
+- `Services/FeedClient.swift`, `Services/Parsers.swift`: each network's API and JSON
+- `Map/AircraftMapView.swift`: the MapLibre map, glows, trails, tap to select
+- `Views/`: search pill, layers panel, flight sheet, data sources, saved aircraft
+
+## Adding a receiver later
+
+Any Raspberry Pi feeder running readsb, dump1090-fa or tar1090 works. In the app, open
+**Data sources → Your receiver** and enter its address, for example `http://192.168.1.40/tar1090`.

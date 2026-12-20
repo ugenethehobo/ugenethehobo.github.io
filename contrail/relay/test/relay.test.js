@@ -1,0 +1,96 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fromReadsb, fromOpenSky, fromOgn, mergeAircraft } from '../lib/normalize.js';
+import { fetchAll, bbox } from '../lib/sources.js';
+import aircraftHandler from '../api/aircraft.js';
+
+const readsb = { hex: 'A3F2C1', flight: 'UAL837  ', r: 'N29981', t: 'B789', alt_baro: 14250, gs: 382, track: 64, baro_rate: 2400, squawk: '3346', category: 'A5', dbFlags: 0, lat: 37.7, lon: -122.3, seen_pos: 1.5, type: 'adsb_icao' };
+
+test('readsb record normalizes', () => {
+  const a = fromReadsb(readsb, 1_000_000, 'adsblol');
+  assert.equal(a.hex, 'a3f2c1');
+  assert.equal(a.flight, 'UAL837');
+  assert.equal(a.alt, 14250);
+  assert.equal(a.ts, 998_500);
+  assert.equal(a.military, false);
+  assert.deepEqual(a.src, ['adsblol']);
+});
+
+test('readsb ground, military and missing position', () => {
+  const g = fromReadsb({ ...readsb, alt_baro: 'ground', dbFlags: 1 }, 0, 'x');
+  assert.equal(g.ground, true);
+  assert.equal(g.alt, 0);
+  assert.equal(g.military, true);
+  assert.equal(fromReadsb({ hex: 'abc123' }, 0, 'x'), null);
+});
+
+test('opensky row converts units and emergency squawk', () => {
+  const row = ['a3f2c1', 'UAL837 ', 'United States', 1700000000, 1700000001, -122.3, 37.7, 4343.4, false, 196.5, 64, 12.19, null, 4400, '7700', false, 0, 6];
+  const a = fromOpenSky(row, 'opensky');
+  assert.equal(a.alt, 14250);
+  assert.equal(a.gs, 382);
+  assert.equal(a.emergency, 'general');
+  assert.equal(a.category, 'A5');
+  assert.equal(a.ts, 1700000000000);
+});
+
+test('ogn marker parses', () => {
+  const a = fromOgn('47.1,8.3,XY,HB-1234,1500,12:00:00,4,180,95,1.2,1,LSZH,DD1234', 10_000, 'ogn');
+  assert.equal(a.hex, 'ogn-dd1234');
+  assert.equal(a.reg, 'HB-1234');
+  assert.equal(a.alt, 4921);
+  assert.equal(a.ts, 6000);
+});
+
+test('merge keeps newest position and fills gaps', () => {
+  const older = fromReadsb({ ...readsb, seen_pos: 5 }, 10_000, 'adsbfi');
+  const newer = { ...fromReadsb({ ...readsb, seen_pos: 0, r: undefined }, 10_000, 'adsblol'), lat: 38 };
+  const [m, ...rest] = mergeAircraft([[older], [newer]]);
+  assert.equal(rest.length, 0);
+  assert.equal(m.lat, 38);
+  assert.equal(m.reg, 'N29981');
+  assert.deepEqual(m.src.sort(), ['adsbfi', 'adsblol']);
+});
+
+test('bbox is sane', () => {
+  const b = bbox(0, 0, 60);
+  assert.equal(b.latMax, 1);
+  assert.ok(Math.abs(b.lonMax - 1) < 1e-9);
+});
+
+test('fetchAll tolerates a failing source', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('adsb.lol')) return new Response(JSON.stringify({ now: Date.now(), ac: [readsb] }), { status: 200 });
+    return new Response('nope', { status: 503 });
+  };
+  try {
+    const r = await fetchAll({ lat: 37.6, lon: -122.4, dist: 50, ids: ['adsblol', 'adsbfi', 'ogn'] });
+    assert.equal(r.aircraft.length, 1);
+    assert.equal(r.sources.adsblol.ok, true);
+    assert.equal(r.sources.adsbfi.ok, false);
+    assert.equal(r.sources.ogn.ok, false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('aircraft handler answers with CORS and cache headers', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ now: Date.now(), ac: [readsb] }), { status: 200 });
+  const headers = {};
+  let body = '';
+  const res = { statusCode: 0, setHeader: (k, v) => (headers[k] = v), end: (b) => (body = b || '') };
+  try {
+    await aircraftHandler({ method: 'GET', url: '/api/aircraft?lat=37.6&lon=-122.4&dist=80&sources=adsblol,airplaneslive' }, res);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(res.statusCode, 200);
+  assert.equal(headers['Access-Control-Allow-Origin'], '*');
+  assert.match(headers['Cache-Control'], /s-maxage=3/);
+  const j = JSON.parse(body);
+  assert.equal(j.aircraft.length, 1);
+  assert.deepEqual(j.aircraft[0].src.sort(), ['adsblol', 'airplaneslive']);
+  assert.equal(j.query.dist, 100);
+});
